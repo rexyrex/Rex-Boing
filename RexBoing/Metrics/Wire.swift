@@ -829,7 +829,7 @@ extension Snapshot {
         if gpu.available {
             var gpuWire = WireGPU()
             gpuWire.name = gpu.name
-            gpuWire.vendor = "apple"
+            gpuWire.vendor = wireGPUVendor
             gpuWire.utilization = gpu.utilization
             if full {
                 gpuWire.engines = ["render": gpu.rendererUtilization, "tiler": gpu.tilerUtilization]
@@ -991,5 +991,18 @@ extension Snapshot {
             sample.processes = processesWire
         }
         return sample
+    }
+
+    /// The protocol's name for who made this Mac's GPU. Apple silicon's is
+    /// Apple's; an Intel Mac's is Intel's, AMD's or (on older models)
+    /// NVIDIA's, which its IORegistry model name says. Left out, as unknown,
+    /// when the name says none of them.
+    private var wireGPUVendor: String? {
+        let name = gpu.name.lowercased()
+        if host.isAppleSilicon || name.contains("apple") { return "apple" }
+        if name.contains("amd") || name.contains("radeon") { return "amd" }
+        if name.contains("intel") { return "intel" }
+        if name.contains("nvidia") || name.contains("geforce") { return "nvidia" }
+        return nil
     }
 }

@@ -97,6 +97,19 @@ struct WireCheck {
                   && back.processes.leaders[.memory]?.first?.memoryBytes == 3 << 30,
                   "process rankings survive")
             check(back.host.isAppleSilicon && back.host.chipName == "Apple M1 Pro", "host survives")
+            check(sample.gpus?.first?.vendor == "apple", "Apple silicon's GPU is Apple's")
+
+            // The macOS agent is universal: an Intel Mac's GPU is not Apple's.
+            for (name, vendor) in [
+                ("Intel Iris Plus Graphics", "intel"), ("AMD Radeon Pro 5500M", "amd"),
+                ("NVIDIA GeForce GT 750M", "nvidia"), ("GPU", nil),
+            ] as [(String, String?)] {
+                var intel = mac
+                intel.host.isAppleSilicon = false
+                intel.gpu.name = name
+                check(intel.wireSample(full: false).gpus?.first?.vendor == vendor,
+                      "an Intel Mac's \(name) is sent as \(vendor ?? "no vendor")")
+            }
 
             let vitals = try encoder.encode(mac.wireSample(full: false))
             check(vitals.count < 700, "a vitals sample stays small (\(vitals.count) bytes)")
