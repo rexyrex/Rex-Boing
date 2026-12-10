@@ -42,7 +42,7 @@ enum MCPBridge {
         switch command {
         case "mcp":
             for unknown in options {
-                FileHandle.standardError.write(Data("rex-boing mcp: ignoring unknown argument \(unknown)\n".utf8))
+                emit("rex-boing mcp: ignoring unknown argument \(unknown)\n", to: .standardError)
             }
             Server(relay: Relay(mayLaunch: mayLaunch)).serve()
             return 0
@@ -56,7 +56,7 @@ enum MCPBridge {
             var callArguments: [String: JSONValue] = [:]
             if options.count > 1 {
                 guard let parsed = try? JSONValue.parse(options[1]), let object = parsed.objectValue else {
-                    FileHandle.standardError.write(Data("The arguments must be one JSON object, such as '{\"limit\": 5}'.\n".utf8))
+                    emit("The arguments must be one JSON object, such as '{\"limit\": 5}'.\n", to: .standardError)
                     return 2
                 }
                 callArguments = object
@@ -98,9 +98,16 @@ enum MCPBridge {
           \(MCPIdentity.claudeCodeCommand)
           \(MCPIdentity.codexCommand)
         """
-        let output = status == 0 ? FileHandle.standardOutput : FileHandle.standardError
-        output.write(Data((text + "\n").utf8))
+        emit(text + "\n", to: status == 0 ? .standardOutput : .standardError)
         return status
+    }
+
+    /// `write(contentsOf:)` throws where `write(_:)` raises an Objective-C
+    /// exception. With SIGPIPE ignored, a closed pipe at the other end makes
+    /// the write fail, and the exception would abort the process over usage
+    /// text or a diagnostic that nobody is left to read.
+    private static func emit(_ text: String, to handle: FileHandle) {
+        try? handle.write(contentsOf: Data(text.utf8))
     }
 
     // MARK: - Relay
@@ -432,8 +439,10 @@ enum MCPBridge {
                 var offset = 0
                 while offset < raw.count {
                     let written = Darwin.write(STDOUT_FILENO, base + offset, raw.count - offset)
-                    if written < 0 {
-                        if errno == EINTR { continue }
+                    // Nothing written and no error would otherwise go round
+                    // forever, holding the lock every other answer waits on.
+                    if written <= 0 {
+                        if written < 0, errno == EINTR { continue }
                         return
                     }
                     offset += written
