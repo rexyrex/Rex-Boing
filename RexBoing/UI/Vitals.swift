@@ -326,6 +326,7 @@ public struct VitalTile: View {
     }
 
     @Environment(\.inspectGraph) private var inspectGraph
+    @Environment(\.graphSpan) private var span
     @State private var isHovering = false
 
     private static let corner: CGFloat = 13
@@ -382,7 +383,8 @@ public struct VitalTile: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
             } else {
-                MiniTrace(values: vital.trace, range: vital.range, accent: vital.accent)
+                MiniTrace(
+                    values: vital.trace, range: vital.range, accent: vital.accent, slots: span)
                     .frame(height: Self.traceHeight)
             }
         }
@@ -424,13 +426,21 @@ private struct MiniTrace: View {
     var values: [Double]
     var range: ClosedRange<Double>?
     var accent: Color
+    /// How many samples the full width stands for: the span the cards' graphs
+    /// plot. A history still filling — the first minutes after launch — sits
+    /// against the right edge, newest last, as theirs does, rather than
+    /// stretching across the tile and disagreeing with the card below about
+    /// when anything happened.
+    var slots: Int
 
     var body: some View {
         Canvas(opaque: false, rendersAsynchronously: false) { context, size in
             guard values.count > 1 else { return }
             let low = range?.lowerBound ?? 0
             let high = max(range?.upperBound ?? (values.max() ?? 1), low + 0.0001)
-            let step = size.width / CGFloat(values.count - 1)
+            let slots = max(values.count, self.slots)
+            let step = size.width / CGFloat(slots - 1)
+            let leading = CGFloat(slots - values.count) * step
             // The top two points are the stroke's own room, so a trace pinned
             // at its ceiling is still a line and not a clipped edge.
             let usable = size.height - 2
@@ -439,14 +449,14 @@ private struct MiniTrace: View {
             for (index, value) in values.enumerated() {
                 let fraction = (min(max(value, low), high) - low) / (high - low)
                 let point = CGPoint(
-                    x: CGFloat(index) * step,
+                    x: leading + CGFloat(index) * step,
                     y: size.height - CGFloat(fraction) * usable)
                 if index == 0 { line.move(to: point) } else { line.addLine(to: point) }
             }
 
             var fill = line
             fill.addLine(to: CGPoint(x: size.width, y: size.height))
-            fill.addLine(to: CGPoint(x: 0, y: size.height))
+            fill.addLine(to: CGPoint(x: leading, y: size.height))
             fill.closeSubpath()
 
             context.fill(fill, with: .linearGradient(
