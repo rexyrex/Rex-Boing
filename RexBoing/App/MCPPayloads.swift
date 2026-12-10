@@ -326,10 +326,20 @@ enum MCPPayload {
         object["processCount"] = positive(table.count)
         object["gpuAttributionAvailable"] = .bool(table.gpuAttributionAvailable)
         let ranked = table.leaders[sortBy.metric] ?? []
-        object["total"] = .int(ranked.count)
-        object["truncated"] = .bool(ranked.count > limit)
-        object["processes"] = .array(ranked.prefix(limit).map(row))
+        describeCut(of: ranked.count, limit: limit, in: &object)
+        object["processes"] = .array(ranked.prefix(limit).map { row($0, gpuAttribution: table.gpuAttributionAvailable) })
         return object.value
+    }
+
+    /// How a ranking drawn from the sampler's leaderboards says it was cut.
+    /// Each leaderboard keeps at most `leaderboardDepth` processes, so one
+    /// that filled up may have left more behind: it counts as cut whatever
+    /// the limit, and how many there were in all is not known, so `total`
+    /// is left out rather than given as the depth.
+    private static func describeCut(of ranked: Int, limit: Int, in object: inout JSONObject) {
+        let boardFull = ranked >= ProcessMetrics.leaderboardDepth
+        if !boardFull { object["total"] = .int(ranked) }
+        object["truncated"] = .bool(boardFull || ranked > limit)
     }
 
     /// The app a process belongs to: the outermost `.app` bundle its
@@ -341,7 +351,9 @@ enum MCPPayload {
         return name.isEmpty ? nil : String(name)
     }
 
-    static func row(_ row: ProcessRow) -> JSONValue {
+    /// `gpuAttribution` is the table's: without it no process has a GPU
+    /// share to report, and a 0 on every row would read as a measured idle.
+    static func row(_ row: ProcessRow, gpuAttribution: Bool) -> JSONValue {
         var object = JSONObject()
         object["pid"] = .int(Int(row.pid))
         object["name"] = .string(row.name)
@@ -351,8 +363,10 @@ enum MCPPayload {
         if row.startTime > 0 {
             object["startedAt"] = .time(Date(timeIntervalSince1970: Double(row.startTime) / 1_000_000))
         }
-        object["gpuPercent"] = .number(row.gpuPercent, 1)
-        object["gpuTimeSeconds"] = .number(row.gpuTimeNanoseconds.map { Double($0) / 1e9 }, 3)
+        if gpuAttribution {
+            object["gpuPercent"] = .number(row.gpuPercent, 1)
+            object["gpuTimeSeconds"] = .number(row.gpuTimeNanoseconds.map { Double($0) / 1e9 }, 3)
+        }
         // Another user's process is only visible through its GPU clients:
         // libproc refuses the rest, so the rest is left out rather than
         // reported as an idle process with no memory.
@@ -560,9 +574,10 @@ enum MCPPayload {
             object["gpuAttributionAvailable"] = .bool(sample.gpuAttributionAvailable)
             object["totals"] = totals(sample.totals)
             object["sortBy"] = .string(sortBy.rawValue)
-            object["total"] = .int(ranked.count)
-            object["truncated"] = .bool(ranked.count > limit)
-            object["processes"] = .array(ranked.prefix(limit).map(row))
+            // The rows are every leaderboard's, merged: as many as the
+            // sortBy board held, or more, so a full board shows here too.
+            describeCut(of: ranked.count, limit: limit, in: &object)
+            object["processes"] = .array(ranked.prefix(limit).map { row($0, gpuAttribution: sample.gpuAttributionAvailable) })
             object["retained"] = retained(samples)
             return .success(object.value)
         }

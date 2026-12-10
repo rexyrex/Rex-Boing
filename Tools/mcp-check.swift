@@ -714,8 +714,8 @@ struct MCPCheck {
         let snapshot = richSnapshot()
         let top = MCPPayload.processes(snapshot, sortBy: .cpu, limit: 5, now: now)
         conforms(top, "a process ranking")
-        check(top["processes"]?.arrayValue?.count == 5 && top["total"] == .int(20) && top["truncated"] == true,
-              "a cut ranking says how many there were")
+        check(top["processes"]?.arrayValue?.count == 5 && top["total"] == nil && top["truncated"] == true,
+              "a full leaderboard is cut, with no total it cannot know")
         let first = top["processes"]?.arrayValue?.first
         check(first?["cpuPercent"] == .int(150) && first?["app"] == "Busy" && isISO(first?["startedAt"]) && first?["energyWatts"] == .int(3),
               "a row carries percent of one core, its outermost app, its start and its watts")
@@ -725,8 +725,26 @@ struct MCPCheck {
               && windowServer?["gpuTimeSeconds"] == .double(1.25) && first?["gpuTimeSeconds"] == nil
               && windowServer?["cpuPercent"] == nil && windowServer?["memoryBytes"] == nil,
               "another user's GPU client carries only what could be read")
-        check(gpu["truncated"] == false && size(gpu) < 12_000, "the largest ranking stays small (\(size(gpu)) bytes)")
+        check(gpu["truncated"] == true && gpu["total"] == nil && size(gpu) < 12_000,
+              "a full leaderboard is cut even at its own depth, and stays small (\(size(gpu)) bytes)")
         check(keys(top).isDisjoint(with: ["commandLine", "user"]), "local rows expose no command line")
+
+        // A quiet machine: only seven processes did any measurable CPU work.
+        var quiet = snapshot
+        quiet.processes.leaders[.cpu] = Array((quiet.processes.leaders[.cpu] ?? []).prefix(7))
+        let few = MCPPayload.processes(quiet, sortBy: .cpu, limit: 5, now: now)
+        let all = MCPPayload.processes(quiet, sortBy: .cpu, limit: MCPRequest.processLimit.cap, now: now)
+        check(few["total"] == .int(7) && few["truncated"] == true && all["total"] == .int(7) && all["truncated"] == false
+              && all["processes"]?.arrayValue?.count == 7,
+              "a leaderboard with room to spare holds every process, and says how many")
+
+        var blind = snapshot
+        blind.processes.gpuAttributionAvailable = false
+        let unattributed = MCPPayload.processes(blind, sortBy: .cpu, limit: 20, now: now)
+        check(unattributed["gpuAttributionAvailable"] == false
+              && unattributed["processes"]?.arrayValue?.allSatisfy { $0["gpuPercent"] == nil && $0["gpuTimeSeconds"] == nil } == true
+              && unattributed["processes"]?.arrayValue?.first?["cpuPercent"] == .int(150),
+              "without per-process GPU attribution rows carry no GPU share, rather than 0")
     }
 
     // MARK: - get_history
