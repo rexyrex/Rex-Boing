@@ -396,11 +396,17 @@ extension Snapshot {
                 guard let key = sensor.key else { continue }
                 extras.sensorLimits[key] = (sensor.high, sensor.critical)
             }
-            for fan in sample.thermal?.fans ?? [] {
+        } else if let previous {
+            extras.sensorLimits = previous.extras.sensorLimits
+        }
+        // Fan labels follow the fan list, as the fans themselves do, not the
+        // sensor list: a host can have fans and no readable sensors, or send
+        // the two on different ticks.
+        if let wire = sample.thermal?.fans {
+            for fan in wire {
                 if let index = fan.index, let label = fan.label { extras.fanLabels[index] = label }
             }
         } else if let previous {
-            extras.sensorLimits = previous.extras.sensorLimits
             extras.fanLabels = previous.extras.fanLabels
         }
 

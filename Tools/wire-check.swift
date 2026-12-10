@@ -156,6 +156,20 @@ struct WireCheck {
         check(box.extras.sensorLimits["pkg"]?.critical == 105, "hardware limits are kept")
         check(box.thermal.fans.first?.rpm == 1790 && box.extras.fanLabels[0] == "cpu_fan",
               "fan readings and labels are kept")
+        // Fan labels travel with the fan list, whatever the sensor list does.
+        if case .sample(let fansOnly)? = WireMessage.decode(Data(
+            #"{"type":"sample","thermal":{"fans":[{"index":1,"label":"chassis","rpm":900}]}}"#.utf8)),
+           case .sample(let sensorsOnly)? = WireMessage.decode(Data(
+            #"{"type":"sample","thermal":{"sensors":[{"key":"pkg","celsius":48,"critical":100}]}}"#.utf8)) {
+            let labelled = Snapshot(sample: fansOnly, host: host, previous: box)
+            check(labelled.extras.fanLabels == [1: "chassis"] && labelled.extras.sensorLimits["pkg"]?.critical == 105,
+                  "a host's fans are labelled without a sensor list, which carries over")
+            let later = Snapshot(sample: sensorsOnly, host: host, previous: labelled)
+            check(later.extras.fanLabels == [1: "chassis"] && later.extras.sensorLimits["pkg"]?.critical == 100,
+                  "a sensor list without fans keeps the fan labels")
+        } else {
+            check(false, "fan-only and sensor-only samples decode")
+        }
         check(box.thermal.gpuCelsius == nil, "no GPU temperature is invented")
         check(box.power.packageWatts == 12.2 && box.power.totalWatts == 12.2, "package power drives the total")
         check(box.power.cpuWatts == 12.2 && box.power.cpuIsPackage,
