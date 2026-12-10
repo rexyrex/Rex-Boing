@@ -25,12 +25,17 @@ enum UpdateCheckCheck {
         let newer: [(String, String)] = [
             ("1.3.1", "1.3.0"), ("1.4", "1.3.9"), ("v1.4.0", "1.3.0"), ("1.10.0", "1.9.2"),
             ("2", "1.99.99"), ("1.3.0.1", "1.3.0"), ("V1.4.0", "v1.3.0"),
+            ("1.4.1", "1.4.0-beta.2"), ("1.5.0", "1.4.0+build.9"),
         ]
         for (a, b) in newer {
             expect(AppVersion.isNewer(a, than: b), "\(a) should be newer than \(b)")
             expect(!AppVersion.isNewer(b, than: a), "\(b) should not be newer than \(a)")
         }
-        let same: [(String, String)] = [("1.3.0", "1.3.0"), ("v1.3.0", "1.3.0"), ("1.3", "1.3.0"), ("1.4.0-beta", "1.4.0")]
+        // A suffix is ignored whole: its own dots are not more components.
+        let same: [(String, String)] = [
+            ("1.3.0", "1.3.0"), ("v1.3.0", "1.3.0"), ("1.3", "1.3.0"), ("1.4.0-beta", "1.4.0"),
+            ("1.4.0-beta.2", "1.4.0"), ("1.4.0-rc.1.5", "1.4.0-beta.9"), ("1.4.0+build.7", "1.4.0"),
+        ]
         for (a, b) in same {
             expect(!AppVersion.isNewer(a, than: b) && !AppVersion.isNewer(b, than: a), "\(a) and \(b) should be equal")
         }
@@ -64,6 +69,17 @@ enum UpdateCheckCheck {
         expect(release("not json") == nil, "garbage is not a release")
         expect(AppRelease.trustedPage("https://github.com/rexyrex/Rex-Boing/releases") != nil, "github.com over HTTPS is trusted")
         expect(AppRelease.trustedPage("https://github.com.evil.example/") == nil, "a look-alike host is not trusted")
+        expect(AppRelease.trustedPage("https://github.com/rexyrex/rex-boing/releases/tag/v1.4.0") != nil,
+               "the repository's pages are trusted in any case")
+        for elsewhere in [
+            "https://github.com/someone/Rex-Boing/releases", "https://github.com/rexyrex/Rex-Boing-fork/releases",
+            "https://github.com/rexyrex", "https://github.com/",
+            "https://github.com/rexyrex/Rex-Boing/../../someone/repo",
+            "https://github.com/rexyrex/Rex-Boing/%2e%2e/%2E%2E/someone/repo",
+            "https://github.com/rexyrex/Rex-Boing%2F..%2F..%2Fsomeone",
+        ] {
+            expect(AppRelease.trustedPage(elsewhere) == nil, "a page outside the repository is not trusted: \(elsewhere)")
+        }
 
         if failures == 0 {
             print("PASS")

@@ -244,11 +244,18 @@ struct AppRelease: Equatable, Sendable {
         return AppRelease(version: version, page: page)
     }
 
-    /// The page to open, if it is GitHub's over HTTPS. Anything else in the
-    /// answer is ignored in favour of the releases page, so a click can only
-    /// ever open github.com.
+    /// The page to open, if it is one of this repository's on GitHub over
+    /// HTTPS. Anything else in the answer, or in the preference it is kept
+    /// in, is ignored in favour of the releases page, so a click can only
+    /// ever open the project's own pages on github.com.
     static func trustedPage(_ string: String) -> URL? {
         guard let url = URL(string: string), url.scheme == "https", url.host == "github.com" else { return nil }
+        // Owner and name first (GitHub matches them in any case), and no
+        // segment a browser would resolve back out of the repository: "..",
+        // spelled out or as %2e%2e, or a slash hidden as %2F.
+        let parts = url.pathComponents.dropFirst().map { $0.lowercased() }
+        guard parts.count >= 2, parts[0] == "rexyrex", parts[1] == "rex-boing",
+              !parts.contains(where: { $0 == "." || $0 == ".." || $0.contains("/") }) else { return nil }
         return url
     }
 }
@@ -264,8 +271,8 @@ enum AppVersion {
     }
 
     /// Component by component, as numbers, a missing component counting as
-    /// zero: 1.4 is 1.4.0, 1.10 is newer than 1.9. Anything after a
-    /// component's digits ("1.4.0-beta") is ignored.
+    /// zero: 1.4 is 1.4.0, 1.10 is newer than 1.9. A pre-release or build
+    /// suffix ("1.4.0-beta.2", "1.4.0+7") is ignored whole, dots and all.
     static func isNewer(_ candidate: String, than current: String) -> Bool {
         guard let a = normalized(candidate).map(components), let b = normalized(current).map(components) else {
             return false
@@ -279,7 +286,10 @@ enum AppVersion {
     }
 
     private static func components(_ version: String) -> [Int] {
-        version.split(separator: ".").map { part in
+        // Cut the suffix before splitting: "1.4.0-beta.2" split first is
+        // 1, 4, 0, 2, which reads as newer than 1.4.0.
+        let release = version.prefix { $0 != "-" && $0 != "+" }
+        return release.split(separator: ".").map { part in
             Int(part.prefix { $0.isNumber }) ?? 0
         }
     }
