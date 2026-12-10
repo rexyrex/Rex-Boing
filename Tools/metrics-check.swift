@@ -130,6 +130,28 @@ enum MetricsCheck {
               "a dead system rail gives way to the input rail, and never reads 0 W")
         check(systemPowerReading.dcInWatts.map { $0.isFinite && $0 > 0 } != false,
               "DC-in rail is absent or positive")
+
+        // Pure: the headline temperature's subset calibration. A whole pass
+        // measures how far the essential subset sits from the full set; a
+        // subset pass is shifted by that; a pass that read beyond the subset
+        // but missed one probe is a whole pass, not a subset pass plus the
+        // offset on top.
+        func pass(total: Int, _ readings: [(Double, Bool)]) -> ThermalSampler.CategoryMean {
+            var mean = ThermalSampler.CategoryMean()
+            mean.total = total
+            for (celsius, inSubset) in readings { mean.add(celsius, inSubset: inSubset) }
+            return mean
+        }
+        var offset: Double?
+        let whole = pass(total: 4, [(50, true), (52, false), (54, false), (56, false)])
+            .headline(offset: &offset)
+        check(whole == 53 && offset == 3, "a whole pass reads the mean and the subset's offset")
+        let subsetOnly = pass(total: 4, [(51, true)]).headline(offset: &offset)
+        check(subsetOnly == 54 && offset == 3, "a subset pass is calibrated by that offset")
+        let nearlyWhole = pass(total: 4, [(51, true), (53, false), (55, false)])
+            .headline(offset: &offset)
+        check(nearlyWhole == 53 && offset == 2,
+              "a pass missing one probe is the whole set's mean, without the subset offset")
         check([
             powerReading.efficiencyClockMHz,
             powerReading.performanceClockMHz,

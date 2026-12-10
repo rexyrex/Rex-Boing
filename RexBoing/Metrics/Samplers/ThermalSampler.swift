@@ -406,8 +406,9 @@ final class ThermalSampler {
     // MARK: - Aggregates
 
     /// One category's fresh readings, whole and within the essential subset,
-    /// against how many sensors the category has in all.
-    private struct CategoryMean {
+    /// against how many sensors the category has in all. Internal rather
+    /// than private so the metrics check can drive it with made-up passes.
+    struct CategoryMean {
         var sum = 0.0, count = 0
         var subsetSum = 0.0, subsetCount = 0
         var total = 0
@@ -422,13 +423,20 @@ final class ThermalSampler {
         }
 
         /// The category's mean temperature, calibrated where only part of it
-        /// was read. A pass that read every sensor gives the exact mean and
-        /// re-measures the subset's offset from it; any other pass gives the
-        /// mean of what it read, shifted by that offset.
+        /// was read. A pass that read the whole category gives the mean
+        /// itself and re-measures the subset's offset from it; a pass that
+        /// read only the subset gives the subset's mean, shifted by that
+        /// offset.
+        ///
+        /// "The whole category" is any pass that read beyond the subset, not
+        /// only one that read every sensor. A calibration pass missing one
+        /// probe of thirty-three is still the whole set's mean, near enough —
+        /// counted as a subset pass, it had the subset's offset added on top
+        /// of a mean that never needed it, and kept it for half a minute.
         func headline(offset: inout Double?) -> Double? {
             guard count > 0 else { return nil }
             let mean = sum / Double(count)
-            guard count < total else {
+            guard count < total, count == subsetCount else {
                 if subsetCount > 0 { offset = mean - subsetSum / Double(subsetCount) }
                 return mean
             }
