@@ -842,6 +842,27 @@ struct MCPCheck {
         check(span["tables"] == .int(100) && top?["name"] == "spiky" && top?["meanCpuPercent"] == .int(45)
               && top?["peakCpuPercent"] == .int(90) && top?["tablesPlaced"] == .int(50) && span["truncated"] == true,
               "a span ranks by the mean over every table, absences counting as zero")
+        // Ten quiet minutes of six-second tables in which "batch" ran at 60%,
+        // then one watched minute of one-second tables in which it did not:
+        // 60% for 600 of 660 seconds is 54.5%, where counting tables alike
+        // (100 of 160) would say 37.5%.
+        var mixed: [ProcessSample] = []
+        for index in 0..<100 {
+            mixed.append(ProcessSample(
+                timestamp: now.addingTimeInterval(Double(index - 99) * 6 - 60), interval: 6, rows: [row(3, "batch", cpu: 60)],
+                gpuAttributionAvailable: true, processCount: 500, totals: SystemTotals()))
+        }
+        for second in 0..<60 {
+            mixed.append(ProcessSample(
+                timestamp: now.addingTimeInterval(Double(second - 59)), interval: 1, rows: [row(4, "editor", cpu: 5)],
+                gpuAttributionAvailable: true, processCount: 500, totals: SystemTotals()))
+        }
+        if case .success(let weighted) = MCPPayload.processHistory(
+            mixed, at: nil, window: 3600, sortBy: .cpu, limit: 10, now: now) {
+            let batch = weighted["processes"]?.arrayValue?.first { $0["name"] == "batch" }
+            check(weighted["tables"] == .int(160) && batch?["meanCpuPercent"] == .double(54.5) && batch?["tablesPlaced"] == .int(100),
+                  "a span weighs each table by the time it measured, not one table one vote (\(batch?["meanCpuPercent"] ?? .null))")
+        } else { check(false, "a span of mixed cadences is summarised") }
         if case .failure(let error) = MCPPayload.processHistory([], at: nil, window: nil, sortBy: .cpu, limit: 10, now: now) {
             check(error.code == .notReady, "no tables yet is not_ready")
         } else { check(false, "no tables yet is not_ready") }

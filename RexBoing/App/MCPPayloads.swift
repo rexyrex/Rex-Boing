@@ -601,8 +601,15 @@ enum MCPPayload {
         }
         var tallies: [String: Tally] = [:]
         var cpu = (sum: 0.0, peak: -Double.infinity, at: Date.distantPast)
+        // Each table weighs as much as the time it measured. Tables come
+        // every six seconds while nothing watches and every tick while a
+        // dashboard or an agent does, so counted alike, a minute of watching
+        // would outweigh the five quiet minutes before it.
+        var seconds = 0.0
         for sample in inWindow {
-            cpu.sum += sample.totals.cpuFraction
+            let weight = sample.interval
+            seconds += weight
+            cpu.sum += sample.totals.cpuFraction * weight
             if sample.totals.cpuFraction > cpu.peak { cpu = (cpu.sum, sample.totals.cpuFraction, sample.timestamp) }
             for row in sample.rows {
                 let value = measure(sortBy, of: row)
@@ -610,22 +617,21 @@ enum MCPPayload {
                 let key = "\(row.pid):\(row.startTime)"
                 var tally = tallies[key] ?? Tally(row: row)
                 tally.tables += 1
-                tally.sum += value
+                tally.sum += value * weight
                 if value > tally.peak { tally.peak = value; tally.peakAt = sample.timestamp }
                 tallies[key] = tally
             }
         }
-        // Averaged over every table in the span, a table a process did not
-        // place in counting as zero: a lower bound, and the fair way to rank
-        // a steady hog against a single spike.
-        let count = Double(inWindow.count)
+        // Averaged over all the time the span's tables measured, a table a
+        // process did not place in counting as zero: a lower bound, and the
+        // fair way to rank a steady hog against a single spike.
         let ranked = tallies.values.sorted { $0.sum > $1.sum }
         var object = JSONObject()
         object["from"] = .time(from)
         object["to"] = .time(to)
         object["tables"] = .int(inWindow.count)
         var system = JSONObject()
-        system["meanCpuPercent"] = .percent(cpu.sum / count)
+        system["meanCpuPercent"] = .percent(cpu.sum / seconds)
         system["peakCpuPercent"] = .percent(cpu.peak)
         system["peakCpuAt"] = .time(cpu.at)
         object["totals"] = system.value
@@ -639,7 +645,7 @@ enum MCPPayload {
             entry["app"] = owningApp(of: tally.row.executablePath).map(JSONValue.string)
             entry["bundleIdentifier"] = nonEmpty(tally.row.bundleIdentifier)
             entry["tablesPlaced"] = .int(tally.tables)
-            entry["mean" + suffix] = .number(tally.sum / count, decimals)
+            entry["mean" + suffix] = .number(tally.sum / seconds, decimals)
             entry["peak" + suffix] = .number(tally.peak, decimals)
             entry["peakAt"] = .time(tally.peakAt)
             return entry.value
