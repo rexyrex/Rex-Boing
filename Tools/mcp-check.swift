@@ -452,6 +452,23 @@ struct MCPCheck {
         } else {
             check(false, "a valid call is handed to the relay")
         }
+
+        // The registration commands Settings shows are pasted into a shell.
+        let paths = ["/Applications/Rex Boing.app/Contents/MacOS/Rex Boing",
+                     #"/Users/a/Odd "$HOME" `x` \ dir/Rex Boing"#, "/Users/a/New!/It's/Rex Boing"]
+        for path in paths {
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+            shell.arguments = ["-c", "printf %s " + MCPIdentity.shellQuoted(path)]
+            let output = Pipe()
+            shell.standardOutput = output
+            try? shell.run()
+            shell.waitUntilExit()
+            let echoed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            check(echoed == path, "a path survives the shell quoted: \(path)")
+        }
+        check(MCPIdentity.shellQuoted(paths[0]) == "\"\(paths[0])\"" && MCPIdentity.shellQuoted(paths[2]).hasPrefix("'"),
+              "paths are double-quoted, and single-quoted when a ! would be expanded inside double quotes")
     }
 
     // MARK: - Schemas

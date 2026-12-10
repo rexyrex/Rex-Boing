@@ -76,8 +76,14 @@ enum MCPIdentity {
     }
 
     /// A shell word for a path: double-quoted, with the four characters that
-    /// stay special inside double quotes escaped.
+    /// stay special inside double quotes escaped. A path with a `!` in it is
+    /// single-quoted instead: an interactive zsh or bash expands `!` from its
+    /// history even inside double quotes, and no escape for it there works
+    /// in both. Inside single quotes only the quote itself needs handling.
     static func shellQuoted(_ path: String) -> String {
+        if path.contains("!") {
+            return "'" + path.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+        }
         var quoted = ""
         for character in path {
             if "\"$`\\".contains(character) { quoted.append("\\") }
