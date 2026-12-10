@@ -3,9 +3,11 @@ import AppKit
 
 struct SettingsView: View {
     @EnvironmentObject private var preferences: Preferences
-    /// Only handed on to the Monitor window. A plain reference, so that
-    /// nothing in these forms is re-evaluated by a sample.
+    /// Only handed on to the Monitor window and the About tab. A plain
+    /// reference, so that nothing in these forms is re-evaluated by a sample.
     let engine: MetricsEngine
+    /// Whether the window can be seen at all — see `SettingsVisibility`.
+    @ObservedObject var visibility: SettingsVisibility
 
     var body: some View {
         TabView {
@@ -13,7 +15,7 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             menuBarTab
                 .tabItem { Label("Menu Bar", systemImage: "menubar.rectangle") }
-            AboutTab()
+            AboutTab(engine: engine)
                 .tabItem { Label("About", systemImage: "info.circle") }
         }
         .frame(width: 520, height: 560)
@@ -244,8 +246,12 @@ struct SettingsView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// A hidden tab's timeline does not run, but one in a window that is
+    /// minimised or covered draws at its full rate for nobody, so the window's
+    /// own visibility is part of this.
     private var previewMoves: Bool {
         preferences.showVisualizer && preferences.animation != .off && !reduceMotion
+            && visibility.isVisible
     }
 
     /// The preview's own frame rate. Thirty, not fifteen: the preview clock
@@ -369,12 +375,20 @@ private struct UpdateStatusRow: View {
     }
 }
 
-/// The one tab that reads the engine, and the only view in the window that
-/// observes it. Held by the whole `SettingsView`, that observation re-evaluated
-/// every tab — the forms, the character gallery, the preview — once per
-/// sample, for the sake of the capability line here.
+/// The one tab that reads the engine. Held by the whole `SettingsView`, an
+/// observation of it re-evaluated every tab — the forms, the character
+/// gallery, the preview — once per sample, for the sake of the capability
+/// line here. Even kept to this tab it re-ran the tab every sample to arrive
+/// at the same line, so the line is worked out from each sample as it lands
+/// and the tab redrawn only when the line changes.
 private struct AboutTab: View {
-    @EnvironmentObject private var engine: MetricsEngine
+    let engine: MetricsEngine
+    @State private var capabilities: String
+
+    init(engine: MetricsEngine) {
+        self.engine = engine
+        _capabilities = State(initialValue: Self.capabilities(of: engine.snapshot))
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -414,6 +428,10 @@ private struct AboutTab: View {
             }
             .padding(.bottom, 16)
         }
+        .onReceive(engine.$snapshot) { snapshot in
+            let line = Self.capabilities(of: snapshot)
+            if line != capabilities { capabilities = line }
+        }
     }
 
     private func copyDiagnostics() {
@@ -435,16 +453,25 @@ private struct AboutTab: View {
         return "\(short) (\(build))"
     }
 
+    /// Every source that has reported since launch.
+    ///
+    /// A source that resolved once is one this Mac has, and the line should
+    /// not lose it to a sample that happened to blank it: a wake or a launch
+    /// clears the clocks and the SoC's power rails until they are next
+    /// measured, and for those seconds the tab said this Mac reported neither.
+    @MainActor private static var reported: Set<String> = []
+
     /// Which optional data sources actually resolved on this machine — useful
     /// when a reading is missing and you want to know whether that is a bug or
     /// simply unsupported hardware.
-    private var capabilities: String {
-        let snapshot = engine.snapshot
+    @MainActor
+    private static func capabilities(of snapshot: Snapshot) -> String {
         var available: [String] = []
         var missing: [String] = []
 
         func record(_ name: String, _ ok: Bool) {
-            if ok { available.append(name) } else { missing.append(name) }
+            if ok { reported.insert(name) }
+            if reported.contains(name) { available.append(name) } else { missing.append(name) }
         }
 
         record("GPU utilisation", snapshot.gpu.available)
@@ -525,9 +552,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
 
     private var window: NSWindow?
+    private let visibility = SettingsVisibility()
+    private var displays: DisplaySleepWatch?
+
+    override init() {
+        super.init()
+        displays = DisplaySleepWatch { [weak self] in self?.updateVisibility() }
+    }
 
     func show(engine: MetricsEngine) {
         NSApp.activate(ignoringOtherApps: true)
+        // Ordered in this turn; the occlusion notification saying so comes
+        // later, and the preview should not open on a still frame waiting.
+        visibility.isVisible = true
 
         if let window {
             if window.contentViewController == nil {
@@ -550,12 +587,30 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private func makeContent(engine: MetricsEngine) -> NSViewController {
         NSHostingController(
-            rootView: SettingsView(engine: engine)
-                .environmentObject(Preferences.shared)
-                .environmentObject(engine))
+            rootView: SettingsView(engine: engine, visibility: visibility)
+                .environmentObject(Preferences.shared))
     }
 
     func windowWillClose(_ notification: Notification) {
         window?.contentViewController = nil
     }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        updateVisibility()
+    }
+
+    private func updateVisibility() {
+        guard let window else { return }
+        let visible = window.occlusionState.contains(.visible) && displays?.isAsleep != true
+        if visibility.isVisible != visible { visibility.isVisible = visible }
+    }
+}
+
+/// Whether the settings window can be seen: on screen, not minimised, covered
+/// or on another Space, with the displays awake. The character preview runs
+/// only then — a SwiftUI timeline keeps drawing at its full rate in a window
+/// nobody can see, and a settings window is easily left behind the others.
+@MainActor
+final class SettingsVisibility: ObservableObject {
+    @Published var isVisible = true
 }
