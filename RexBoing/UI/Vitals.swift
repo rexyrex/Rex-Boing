@@ -408,6 +408,9 @@ public struct VitalTile: View {
             NSCursor.arrow.set()
             inspectGraph(metric, at: timestamp)
         }
+        // A tile can go — the window closing, the strip reflowing — with the
+        // pointer still over it, and then no hover-out ever puts the arrow back.
+        .onDisappear { if isHovering, isClickable { NSCursor.arrow.set() } }
         .help(isClickable ? "Click to see which processes are responsible" : "")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(vital.title)

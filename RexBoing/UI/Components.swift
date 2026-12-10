@@ -266,7 +266,11 @@ public struct Sparkline: View {
             // push leaves the whole system stuck on a pointing hand.
             (inside ? NSCursor.pointingHand : NSCursor.arrow).set()
         }
-        .onTapGesture { if isClickable { selectSampleUnderPointer() } }
+        // A graph can go with the pointer still over it — a card's detail
+        // folding away, a window closing — and then no hover-out ever comes
+        // to put the arrow back.
+        .onDisappear { if pointer != nil, isClickable { NSCursor.arrow.set() } }
+        .onTapGesture { location in if isClickable { selectSample(atX: location.x) } }
         .help(isClickable ? "Click to see which processes were responsible" : "")
         // The trace itself is decoration — its numbers are read out by the
         // card around it — but once it opens a window it is a control, and a
@@ -296,15 +300,19 @@ public struct Sparkline: View {
             style: StrokeStyle(lineWidth: 1, dash: over ? [] : [2, 3]))
     }
 
-    /// Resolves the click to the sample the crosshair was sitting on, so the
-    /// window opens on the instant the user was actually pointing at rather
-    /// than one rounded differently from the readout they just read.
-    private func selectSampleUnderPointer() {
+    /// Resolves the click to the sample under it — the one the crosshair sits
+    /// on, by the same arithmetic, so the window opens on the instant the user
+    /// was actually pointing at rather than one rounded differently from the
+    /// readout they just read. Taken from the click rather than the hover: a
+    /// click with no pointer movement inside the graph before it — a panel
+    /// opened or scrolled under a still pointer — has no hover position, and
+    /// was dropped.
+    private func selectSample(atX x: CGFloat) {
         let size = drawnSize.value
-        guard let pointer, size.width > 0 else { return }
+        guard size.width > 0 else { return }
         let plot = self.plot
         let points = coordinates(of: plot, in: size, bound: upperBound(of: plot))
-        guard let index = nearestIndex(to: pointer.x, in: points),
+        guard let index = nearestIndex(to: x, in: points),
               index < plot.timestamps.count
         else { return }
         inspect(at: plot.timestamps[index])
