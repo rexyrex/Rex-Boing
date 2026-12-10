@@ -915,6 +915,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         engine.beginDashboardSampling()
         engine.refreshNow()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        // `show` can also decline without a word: a button that has a window
+        // but is hidden in it, or sits in one that is off screen — where a
+        // menu-bar manager can leave it — gets no popover, no exception and
+        // no delegate call, so nothing would ever balance the two lines
+        // above. A popover that did open is shown by now (it does not
+        // animate), so this is the moment to tell.
+        guard popover.isShown else {
+            engine.endDashboardSampling()
+            popover.contentViewController = nil
+            return
+        }
         // Bring the popover's window forward so it takes key focus, which
         // an accessory app does not get automatically.
         popover.contentViewController?.view.window?.makeKey()
