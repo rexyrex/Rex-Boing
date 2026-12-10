@@ -180,9 +180,15 @@ final class ProcessSampler {
             // identity to the process for life. A `gradlew` script that execs
             // the JVM would stay filed under bash in every ranking and ledger
             // row until it exited.
+            //
+            // A path that could not be read is asked for again rather than
+            // cached: one failed read — a process caught mid-exec — otherwise
+            // filed the process by bare name, apart from its app, for life.
+            // A path that is never readable costs one syscall a pass, and
+            // that was one process in some thirteen hundred when measured.
             let currentName = processName(pid: pid, info: &info)
             if let cached = identities[pid], cached.startTime == startTime,
-               cached.name == currentName {
+               cached.name == currentName, cached.path != nil {
                 identity = cached
             } else {
                 let path = executablePath(pid: pid)
