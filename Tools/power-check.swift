@@ -117,6 +117,22 @@ enum PowerCheck {
         check(close(stuckStamp.watts, 3, within: 1e-9),
               "after distrusting the stamp the meter still reports the draw")
 
+        // The same, with the stuck word close enough to now that a span from
+        // it looks plausible. The first span after distrust used to run from
+        // that word to the uptime clock — 1.5 s here for 1 s of energy,
+        // reading 2 W for a 3 W draw.
+        var nearStamp = EnergyMeter()
+        var afterDistrust: [Double?] = []
+        for t in stride(from: 0.0, through: 6, by: 1) {
+            nearStamp.observe(EnergyMeter.Reading(joules: 3 * t, stamp: 99.5), at: 100 + t)
+            if !nearStamp.trustsStamps { afterDistrust.append(nearStamp.watts) }
+        }
+        check(!afterDistrust.isEmpty
+                && afterDistrust.allSatisfy { $0 == nil || close($0, 3, within: 1e-9) },
+              "no reading spans the switch from stamps to the uptime clock")
+        check(close(nearStamp.watts, 3, within: 1e-9),
+              "metering settles on the true draw once the stamp is distrusted")
+
         // A driver reload resets the counter. No negative and no
         // lifetime-sized reading may come out of it.
         var reset = EnergyMeter()

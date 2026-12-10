@@ -654,11 +654,19 @@ struct EnergyMeter {
         }
 
         let advanced = reading.joules > last.joules
+        let wasTrusting = trustsStamps
         if trustsStamps, advanced, let stamp = reading.stamp, stamp == last.stamp {
             trustsStamps = false
         }
         if trustsStamps, let stamp = reading.stamp, let lastStamp = last.stamp, stamp < lastStamp {
             trustsStamps = false
+        }
+        // The baseline was dated by the very word just found not to be a
+        // publication time. A span measured from it to `now` mixes that value
+        // with the uptime clock, so start over from this observation instead.
+        if wasTrusting, !trustsStamps {
+            rebaseline(to: reading, at: now)
+            return
         }
 
         let published: Bool
