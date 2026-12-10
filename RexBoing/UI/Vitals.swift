@@ -176,11 +176,13 @@ extension Vital {
                 detail += " · \(Format.minutes(remaining))"
             }
             vitals.append(Vital(
-                id: "battery", title: "Battery", symbol: battery.isCharging ? "battery.100.bolt" : "battery.75",
+                id: "battery", title: "Battery", symbol: batterySymbol(for: battery),
                 value: Format.percent(battery.percentage),
                 detail: detail,
                 accent: Palette.battery,
-                tint: battery.percentage < 0.2 && !battery.isCharging ? Palette.critical : nil,
+                // Red only while running on it, as in the menu bar.
+                tint: battery.percentage < 0.2 && !battery.isCharging && !battery.isPluggedIn
+                    ? Palette.critical : nil,
                 level: battery.percentage, metric: .energy))
         }
 

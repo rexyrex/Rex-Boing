@@ -805,8 +805,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             value = "W" + Format.compactRate(snapshot.disk.writeBytesPerSecond)
         case .battery:
             if snapshot.battery.present {
-                value = Format.percent(snapshot.battery.percentage)
-                tint = snapshot.battery.percentage < 0.2 && !snapshot.battery.isCharging
+                let battery = snapshot.battery
+                value = Format.percent(battery.percentage)
+                // Low is a warning only while the battery is what the Mac is
+                // running on. Plugged in but not charging — macOS holding
+                // charging back — the Mac is on mains power and there is
+                // nothing to plug in.
+                tint = battery.percentage < 0.2 && !battery.isCharging && !battery.isPluggedIn
                     ? Severity.critical.color : nil
             }
         }

@@ -574,7 +574,7 @@ public struct PowerCard: View {
                 Divider().opacity(0.4)
 
                 HStack(spacing: 6) {
-                    Image(systemName: batterySymbol)
+                    Image(systemName: batterySymbol(for: battery))
                         .dashFont(11)
                         .foregroundStyle(
                             battery.isCharging ? Palette.battery : .secondary)
@@ -582,7 +582,9 @@ public struct PowerCard: View {
                         .dashFont(11, weight: .medium)
                         .monospacedDigit()
                     Spacer()
-                    if let remaining = battery.timeRemainingMinutes {
+                    // A machine on the other end of the wire can send a zero
+                    // or a negative "still estimating"; neither is a time.
+                    if let remaining = battery.timeRemainingMinutes, remaining > 0 {
                         Text(Format.minutes(remaining))
                             .metricValue(size: 10.5)
                             .foregroundStyle(.secondary)
@@ -591,7 +593,12 @@ public struct PowerCard: View {
 
                 MiniBar(
                     fraction: battery.percentage,
-                    accent: battery.percentage < 0.2 ? Palette.critical : Palette.battery,
+                    // Red only while the battery is what the machine is running
+                    // on, as in the menu bar and the vitals strip: charging, or
+                    // plugged in with charging held back, a low charge needs
+                    // nothing done about it.
+                    accent: battery.percentage < 0.2 && !battery.isCharging && !battery.isPluggedIn
+                        ? Palette.critical : Palette.battery,
                     height: 5)
 
                 HStack(spacing: 0) {
@@ -696,17 +703,6 @@ public struct PowerCard: View {
         var lines = ["\(blocker.name) — pid \(blocker.pid)"]
         lines.append(contentsOf: blocker.assertionNames)
         return lines.joined(separator: "\n")
-    }
-
-    private var batterySymbol: String {
-        if battery.isCharging { return "battery.100.bolt" }
-        switch battery.percentage {
-        case ..<0.15: return "battery.0"
-        case ..<0.4: return "battery.25"
-        case ..<0.7: return "battery.50"
-        case ..<0.9: return "battery.75"
-        default: return "battery.100"
-        }
     }
 
     private var batteryHeadline: String {
@@ -895,6 +891,20 @@ public struct StorageCard: View {
                 .accessibilityLabel(
                     "\(snapshot.disk.volumeName) \(Format.percent(snapshot.disk.fractionUsed)) full")
         }
+    }
+}
+
+/// The battery's symbol at its charge, shared by the power card and the
+/// vitals strip so the two never show different levels — the strip's used to
+/// be three-quarters full whatever the charge.
+func batterySymbol(for battery: BatteryMetrics) -> String {
+    if battery.isCharging { return "battery.100.bolt" }
+    switch battery.percentage {
+    case ..<0.15: return "battery.0"
+    case ..<0.4: return "battery.25"
+    case ..<0.7: return "battery.50"
+    case ..<0.9: return "battery.75"
+    default: return "battery.100"
     }
 }
 
