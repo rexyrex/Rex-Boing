@@ -110,7 +110,7 @@ extension Vital {
         if let celsius = thermal.cpuCelsius ?? thermal.socCelsius ?? thermal.peakCelsius {
             var detail = [thermal.thermalState.label]
             if let rpm = thermal.fans.map(\.rpm).max(), rpm > 0 {
-                detail.append("\(Int(rpm)) rpm")
+                detail.append(fanSpeed(rpm))
             } else if let peak = thermal.peakCelsius, peak > celsius + 0.5 {
                 detail.append("peak \(Format.temperature(peak, unit: unit))")
             }

@@ -385,6 +385,7 @@ public struct ThermalCard: View {
     @State private var expanded = false
     @Environment(\.machineNoun) private var machineNoun
     @Environment(\.dashboardStyle) private var style
+    @Environment(\.graphSpan) private var span
 
     private var thermal: ThermalMetrics { snapshot.thermal }
 
@@ -398,36 +399,50 @@ public struct ThermalCard: View {
                     .metricLabel()
             } else {
                 HStack(spacing: 0) {
-                    temperatureTile("CPU", thermal.cpuCelsius)
+                    // The trace below falls back to the SoC's reading where no
+                    // CPU sensor reports, so the tile does too — saying which.
+                    if thermal.cpuCelsius == nil, let soc = thermal.socCelsius {
+                        temperatureTile("SoC", soc)
+                    } else {
+                        temperatureTile("CPU", thermal.cpuCelsius)
+                    }
                     temperatureTile("GPU", thermal.gpuCelsius)
                     temperatureTile("Peak", thermal.peakCelsius)
                     temperatureTile("Battery", thermal.batteryCelsius)
                 }
 
+                let temperatures = history.cpuTemp.values
                 Sparkline(
-                    values: history.cpuTemp.values,
+                    values: temperatures,
                     accent: Palette.thermal,
-                    ceiling: 100,
+                    // A fixed scale, so a cool machine reads as cool — raised
+                    // to the hottest reading on show once one passes 100 °C,
+                    // where a hard ceiling drew a die at 105 as a flat line.
+                    ceiling: max(100, temperatures.suffix(max(2, span)).max() ?? 0),
                     timestamps: history.cpuTemp.timestamps,
                     format: { Format.temperature($0, unit: unit) },
                     inspectorMetric: .cpu)
                     .frame(height: style.graph(26))
+            }
 
-                if !thermal.fans.isEmpty {
-                    Divider().opacity(0.4)
-                    ForEach(thermal.fans) { fan in
-                        HStack(spacing: 8) {
-                            Text("Fan \(fan.index + 1)")
-                                .metricLabel()
-                                .dashFrame(width: 42, alignment: .leading)
-                            MiniBar(fraction: fan.fraction, accent: Palette.thermal)
-                            Text("\(Int(fan.rpm)) rpm")
-                                .metricValue(size: 10.5)
-                                .dashFrame(width: 62, alignment: .trailing)
-                        }
+            // Fans are read apart from the temperature sensors, so a machine
+            // with fans and no readable sensor still shows its fans.
+            if !thermal.fans.isEmpty {
+                Divider().opacity(0.4)
+                ForEach(thermal.fans) { fan in
+                    HStack(spacing: 8) {
+                        Text("Fan \(fan.index + 1)")
+                            .metricLabel()
+                            .dashFrame(width: 42, alignment: .leading)
+                        MiniBar(fraction: fan.fraction, accent: Palette.thermal)
+                        Text(fanSpeed(fan.rpm))
+                            .metricValue(size: 10.5)
+                            .dashFrame(width: 62, alignment: .trailing)
                     }
                 }
+            }
 
+            if !thermal.sensors.isEmpty {
                 Divider().opacity(0.4)
 
                 ExpandButton(
@@ -892,6 +907,14 @@ public struct StorageCard: View {
                     "\(snapshot.disk.volumeName) \(Format.percent(snapshot.disk.fractionUsed)) full")
         }
     }
+}
+
+/// A fan's speed, for the thermal card and the vitals strip. Formatted rather
+/// than converted with `Int(_:)`, which traps on a reading that is not finite
+/// or will not fit — and a fan figure from another machine's agent has not
+/// been through the SMC decoder that vets this Mac's.
+func fanSpeed(_ rpm: Double) -> String {
+    rpm.isFinite ? String(format: "%.0f rpm", rpm) : "— rpm"
 }
 
 /// The battery's symbol at its charge, shared by the power card and the
