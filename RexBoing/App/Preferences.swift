@@ -477,6 +477,9 @@ final class Preferences: ObservableObject {
         launchAtLogin = effective
         isSyncingLoginItem = false
         defaults.set(effective, forKey: Key.launchAtLogin)
+        // Switched outside the app: a refusal still shown under the toggle
+        // would now describe a state the item has left.
+        launchAtLoginFailure = nil
     }
 }
 
