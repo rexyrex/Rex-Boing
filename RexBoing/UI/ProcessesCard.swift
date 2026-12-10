@@ -349,20 +349,29 @@ public struct ProcessActions: View {
 
     /// The process this row named, if it is still the one holding that pid.
     private var liveTarget: LiveTarget? {
+        // `kill` reads 0 as this process's own group and -1 as every process
+        // this user owns. No row should carry either, and the checks below
+        // would turn one away, but a signal that destructive gets its own
+        // guard rather than relying on that.
+        guard row.pid > 0 else { return nil }
         // The path and bundle below are useful secondary checks, but they are
         // not identities: the same app can relaunch into a recycled pid. The
         // creation timestamp is what makes an old inspector row safe to act on.
         guard row.startTime > 0, currentStartTime == row.startTime else { return nil }
 
-        if let app = NSRunningApplication(processIdentifier: row.pid) {
-            // A recycled pid belonging to a *different* app fails here. One
-            // that was not an app when the row was captured, and is now, fails
-            // too — which is the right answer for the same reason.
-            return app.bundleIdentifier == row.bundleIdentifier ? .app(app) : nil
+        let app = NSRunningApplication(processIdentifier: row.pid)
+        if let app, let bundle = row.bundleIdentifier {
+            // A recycled pid belonging to a *different* app fails here.
+            return app.bundleIdentifier == bundle ? .app(app) : nil
         }
-        // Without a path there is nothing to compare against, so there is no
-        // way to be sure. Nothing is lost by refusing: a process whose path
-        // could not be read is almost always one this user cannot signal.
+        // No bundle to compare: a daemon or helper, or an app caught in its
+        // first moments, before LaunchServices had registered it — a row that
+        // carries no bundle for a pid that has one now. The start time has
+        // already said it is the same process; the path says it is still the
+        // same program. Without a path there is nothing to compare against,
+        // so there is no way to be sure. Nothing is lost by refusing: a
+        // process whose path could not be read is almost always one this
+        // user cannot signal.
         guard let path = row.executablePath else { return nil }
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let length = proc_pidpath(row.pid, &buffer, UInt32(buffer.count))
@@ -371,7 +380,11 @@ public struct ProcessActions: View {
             let bytes = raw.prefix(min(Int(length), raw.count)).prefix { $0 != 0 }
             return String(decoding: bytes, as: UTF8.self)
         }
-        return livePath == path ? .process : nil
+        guard livePath == path else { return nil }
+        // An app is quit as an app, so it can save and prompt, even when the
+        // row predates its registration. Refusing it, as this used to, made
+        // Quit beep at a freshly launched app the checks had just confirmed.
+        return app.map { .app($0) } ?? .process
     }
 
     private var currentStartTime: UInt64? {
