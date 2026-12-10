@@ -171,9 +171,7 @@ final class MCPServer {
 
     /// A tick taken since detailed sampling came on, with its rates intact.
     private func hasFreshSample(_ engine: MetricsEngine) -> Bool {
-        guard engine.hasReceivedFirstSample, engine.latestTickHasRates,
-              let since = engine.detailedSamplingSince else { return false }
-        return engine.snapshot.timestamp >= since
+        engine.latestTickHasRates && engine.latestTickIsDetailed
     }
 
     private func usage(

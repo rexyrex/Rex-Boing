@@ -22,11 +22,24 @@ final class MetricsEngine: ObservableObject {
     private(set) var latestTickHasRates = false
 
     /// When detailed sampling last switched on, stamped on the sampler queue
-    /// after the flag landed there: any tick dated later was taken with the
-    /// full sensor pass, sleep assertions and a live process table. `nil`
-    /// while nothing detailed is watching.
+    /// after the flag landed there. `nil` while nothing detailed is watching.
+    /// For showing; whether a tick was detailed is `latestTickIsDetailed`.
     private(set) var detailedSamplingSince: Date?
     private var detailedGeneration = 0
+
+    /// Ticks published since launch, and how many had been when detailed
+    /// sampling last switched on: a tick counted past that mark was taken
+    /// with the full sensor pass, sleep assertions and a live process table.
+    /// Counted rather than compared by date, because a wall clock stepped
+    /// back would date every later tick before the switch, and an agent
+    /// waiting for a detailed sample would wait until the clock caught up.
+    private var ticksPublished = 0
+    private var detailedSinceTick: Int?
+
+    /// Whether the newest tick was taken with detailed sampling on.
+    var latestTickIsDetailed: Bool {
+        detailedSinceTick.map { ticksPublished > $0 } ?? false
+    }
 
     /// Ranked process tables kept over time, for the inspector.
     ///
@@ -221,7 +234,10 @@ final class MetricsEngine: ObservableObject {
     private func setDetailedMetricsVisible(_ visible: Bool) {
         detailedGeneration += 1
         let generation = detailedGeneration
-        if !visible { detailedSamplingSince = nil }
+        if !visible {
+            detailedSamplingSince = nil
+            detailedSinceTick = nil
+        }
         queue.async { [core, weak self] in
             core.detailedMetricsVisible = visible
             guard visible else { return }
@@ -231,12 +247,15 @@ final class MetricsEngine: ObservableObject {
         }
     }
 
-    /// Called from the sampler queue, in order with the ticks it publishes.
+    /// Called from the sampler queue, in order with the ticks it publishes:
+    /// every tick that started before the flag landed has been counted by
+    /// the time this runs on main, and none taken after it has.
     nonisolated private func noteDetailedSampling(since: Date, generation: Int) {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.detailedGeneration == generation else { return }
                 self.detailedSamplingSince = since
+                self.detailedSinceTick = self.ticksPublished
             }
         }
     }
@@ -345,7 +364,10 @@ final class MetricsEngine: ObservableObject {
                 }
                 // A process-only refresh re-publishes the last tick's rates,
                 // so only a tick says whether they are usable.
-                if fromTick { self.latestTickHasRates = recordHistory }
+                if fromTick {
+                    self.latestTickHasRates = recordHistory
+                    self.ticksPublished += 1
+                }
                 self.snapshot = snapshot
                 // Recorded unconditionally, unlike the graph series. Those are
                 // rates over the tick's window, which a resync invalidates; the

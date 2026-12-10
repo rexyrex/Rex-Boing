@@ -64,16 +64,17 @@ struct EngineCheck {
               "display sleep pauses sampling while no agent is asking")
         engine.beginAgentSampling()
         check(!engine.isSamplingPaused, "an agent's lease resumes sampling through display sleep")
+        check(!engine.latestTickIsDetailed, "a tick from before the lease does not count as detailed")
         var fresh = false
         for _ in 0..<200 {
-            if let since = engine.detailedSamplingSince, engine.snapshot.timestamp >= since,
-               engine.latestTickHasRates { fresh = true; break }
+            if engine.latestTickIsDetailed, engine.latestTickHasRates { fresh = true; break }
             try? await Task.sleep(for: .milliseconds(25))
         }
         check(fresh, "a lease yields a detailed sample with valid rates")
+        check(engine.detailedSamplingSince != nil, "the lease says since when sampling has been detailed")
         check(engine.snapshot.sleep.sampled, "a detailed sample carries the sleep assertions")
         engine.endAgentSampling()
-        check(engine.isSamplingPaused && engine.detailedSamplingSince == nil,
+        check(engine.isSamplingPaused && engine.detailedSamplingSince == nil && !engine.latestTickIsDetailed,
               "ending the lease hands back detailed sampling and the pause")
         engine.endLiveProcessSampling()
         exit(failures == 0 ? 0 : 1)
