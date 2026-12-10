@@ -484,27 +484,37 @@ public struct RexMascot: View {
     public var color: Color
     /// Multiples of the menu bar's own canvas.
     public var scale: CGFloat
+    /// The menu bar's animation setting, as the two numbers it amounts to —
+    /// the setting itself is the app's, not this package's. The frame-rate
+    /// ceiling also caps the pace, exactly as it does in the menu bar, and
+    /// the factor scales the top speed (see `Visualizer.rate`). Left at
+    /// their defaults the mascot runs as the menu bar's Smooth does; told
+    /// nothing, it ran that way at every setting, twice the menu bar's
+    /// speed at Economical and half it at Fluid.
+    public var frameRate: Double
+    public var speedFactor: Double
 
     public init(
         visualizer: Visualizer, load: Double, animated: Bool = true,
-        color: Color = Palette.cpu, scale: CGFloat = 1
+        color: Color = Palette.cpu, scale: CGFloat = 1,
+        frameRate: Double = 30, speedFactor: Double = 1
     ) {
         self.visualizer = visualizer
         self.load = load
         self.animated = animated
         self.color = color
         self.scale = scale
+        self.frameRate = max(1, frameRate)
+        self.speedFactor = speedFactor
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var clock = MascotClock()
 
-    private static let frameRate = 30.0
-
     private var moves: Bool { animated && !reduceMotion }
 
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / Self.frameRate, paused: !moves)) { timeline in
+        TimelineView(.animation(minimumInterval: 1 / frameRate, paused: !moves)) { timeline in
             Canvas { context, size in
                 let frame = moves ? advance(to: timeline.date) : (Visualizer.restingTime, load)
                 let ink = NSColor(color)
@@ -535,8 +545,8 @@ public struct RexMascot: View {
         clock.last = date
         clock.load += (load - clock.load) * (1 - exp(-delta / 0.6))
         let pace = min(
-            visualizer.rate(forLoad: clock.load, speedFactor: 1),
-            Self.frameRate / Visualizer.minimumFramesPerCycle)
+            visualizer.rate(forLoad: clock.load, speedFactor: speedFactor),
+            frameRate / Visualizer.minimumFramesPerCycle)
         clock.time += pace * delta
         return (clock.time, clock.load)
     }

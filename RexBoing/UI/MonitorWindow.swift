@@ -261,7 +261,9 @@ struct MonitorView: View {
                 visualizer: preferences.visualizer,
                 load: snapshot.cpu.total,
                 animated: preferences.animation.isAnimated && feed.isLive,
-                color: Palette.cpu)
+                color: Palette.cpu,
+                frameRate: preferences.animation.maximumFrameRate,
+                speedFactor: preferences.animation.paceFactor)
                 .padding(.horizontal, 4)
                 .help("\(preferences.visualizer.name) — pace follows CPU load")
         }
