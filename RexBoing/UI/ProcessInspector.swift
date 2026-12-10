@@ -42,7 +42,11 @@ struct ProcessInspectorView: View {
         _requested = State(initialValue: requested)
         _selection = State(initialValue: requested)
         _sortOrder = State(initialValue: Self.sort(by: metric))
-        _follow = State(initialValue: false)
+        // Opened before the first table was recorded — in the first seconds
+        // after launch — there is nothing to align to on appear, and the
+        // tables that arrive are the newest by definition. Starting off
+        // Live pinned the window to the first of them for good.
+        _follow = State(initialValue: history.samples.isEmpty)
     }
 
     private var current: (index: Int, sample: ProcessSample, offset: TimeInterval)? {
