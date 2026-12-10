@@ -65,6 +65,8 @@ public final class SnapshotSampler: @unchecked Sendable {
 
     private var lastTick: Date?
     private var lastTickUptime: TimeInterval?
+    /// `kern.boottime` as of the last resync; see `tick`.
+    private var bootTime: Date?
     private var lastProcessSample: Date = .distantPast
     private var lastProcessSampleUptime: TimeInterval?
     private var cachedProcesses = ProcessMetrics()
@@ -157,6 +159,11 @@ public final class SnapshotSampler: @unchecked Sendable {
         next.timestamp = now
         next.interval = interval
         next.host = HostInfo.current
+        // The kernel moves its boot time when the wall clock is set, so the
+        // copy taken at launch would put uptime out by however far the clock
+        // was stepped. A step is a resync, so that is when it is re-read.
+        if isResync { bootTime = Sysctl.bootTime() ?? bootTime }
+        if let bootTime { next.host.bootTime = bootTime }
 
         next.cpu = cpu.sample()
         next.memory = memory.sample(interval: interval)
