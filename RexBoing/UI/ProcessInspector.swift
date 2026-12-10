@@ -183,8 +183,9 @@ struct ProcessInspectorView: View {
                 """
         case .energy:
             return """
-                Whole-machine power draw — SoC, display, fans and the rest of \
-                the board, from the best source this Mac publishes.
+                Power draw from the best source this Mac publishes: the whole \
+                machine — SoC, display, fans and the rest of the board — where \
+                it measures that, otherwise the SoC package alone.
 
                 Rows below are Rex Boing's own energy-impact estimate, a relative \
                 figure rather than watts, so they do not sum to this.
@@ -222,8 +223,11 @@ struct ProcessInspectorView: View {
                 : "memory used"
             return (Format.percent(totals.memoryFraction, decimals: 1), caption)
         case .energy:
+            // Not "system": the recorded figure is the whole machine's where
+            // this Mac measures that and the package's where it does not, and
+            // the sample does not say which.
             guard let watts = totals.watts else { return ("—", "power draw unavailable") }
-            return (Format.watts(watts), "system power draw")
+            return (Format.watts(watts), "power draw")
         case .disk:
             let rate = totals.diskReadBytesPerSecond + totals.diskWriteBytesPerSecond
             return (Format.rate(rate), "disk read + write")

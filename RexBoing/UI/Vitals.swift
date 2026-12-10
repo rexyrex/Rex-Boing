@@ -138,10 +138,19 @@ extension Vital {
             if detail.isEmpty, let package = snapshot.power.packageWatts, package != watts {
                 detail.append("package \(Format.watts(package))")
             }
+            // The headline is the whole machine only where a system rail or
+            // the battery measured it; failing both, `totalWatts` is the
+            // package's reading, and the tile says so rather than claiming
+            // the display and fans as well.
+            let wholeMachine = snapshot.power.systemTotalWatts != nil
+                || snapshot.power.systemWatts != nil
+            let scope = wholeMachine
+                ? "whole machine"
+                : snapshot.host.isAppleSilicon ? "SoC package" : "CPU package"
             vitals.append(Vital(
                 id: "power", title: "Power", symbol: "bolt",
                 value: Format.watts(watts),
-                detail: detail.isEmpty ? "whole machine" : detail.joined(separator: " · "),
+                detail: detail.isEmpty ? scope : detail.joined(separator: " · "),
                 accent: Palette.power,
                 trace: history.power.values(last: span), metric: .energy))
         }
