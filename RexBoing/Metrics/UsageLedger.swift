@@ -48,6 +48,28 @@ public struct AppWorkDelta: Sendable {
             || diskReadBytes &+ diskWriteBytes >= 65_536
             || memoryBytes >= 33_554_432
     }
+
+    /// The counters divided at `fraction` of the sample's window: the first
+    /// part takes that share, the second the remainder, so the two always add
+    /// back up to the whole. The footprint is a gauge, held through the whole
+    /// window, and stays whole in both.
+    func split(at fraction: Double) -> (AppWorkDelta, AppWorkDelta) {
+        var first = self
+        first.cpuNanos = cpuNanos.share(fraction)
+        first.energyNanojoules = energyNanojoules.share(fraction)
+        first.gpuNanos = gpuNanos.share(fraction)
+        first.diskReadBytes = diskReadBytes.share(fraction)
+        first.diskWriteBytes = diskWriteBytes.share(fraction)
+        first.wakeups = wakeups.share(fraction)
+        var second = self
+        second.cpuNanos -= first.cpuNanos
+        second.energyNanojoules -= first.energyNanojoules
+        second.gpuNanos -= first.gpuNanos
+        second.diskReadBytes -= first.diskReadBytes
+        second.diskWriteBytes -= first.diskWriteBytes
+        second.wakeups -= first.wakeups
+        return (first, second)
+    }
 }
 
 /// One app's accumulated work over a span.
@@ -86,6 +108,21 @@ public struct AppUsageTotals: Sendable {
         memoryByteSeconds.addSaturating(other.memoryByteSeconds)
         peakMemoryBytes = max(peakMemoryBytes, other.peakMemoryBytes)
     }
+
+    /// The share of this work done in `fraction` of the time it was recorded
+    /// over, assuming it was spread evenly. The peak is a single reading and
+    /// is kept as it is.
+    func scaled(by fraction: Double) -> AppUsageTotals {
+        var scaled = self
+        scaled.cpuNanos = cpuNanos.share(fraction)
+        scaled.energyNanojoules = energyNanojoules.share(fraction)
+        scaled.gpuNanos = gpuNanos.share(fraction)
+        scaled.diskReadBytes = diskReadBytes.share(fraction)
+        scaled.diskWriteBytes = diskWriteBytes.share(fraction)
+        scaled.wakeups = wakeups.share(fraction)
+        scaled.memoryByteSeconds = memoryByteSeconds.share(fraction)
+        return scaled
+    }
 }
 
 public struct AppUsageRow: Identifiable, Sendable {
@@ -99,11 +136,13 @@ public struct AppUsageReport: Sendable {
     public var window: TimeInterval
     /// Seconds of that window actually observed by plausible sample intervals.
     /// Sleep, launch gaps and discarded windows all surface here rather than
-    /// silently deflating every figure below.
+    /// silently deflating every figure below. The totals cover exactly these
+    /// seconds, so dividing one by the other gives a true average.
     public var coveredSeconds: Double = 0
     /// Start of the oldest recorded bucket inside the window, when any exist —
     /// what lets the card say history begins mid-window instead of implying a
-    /// freshly launched app has been watching all along.
+    /// freshly launched app has been watching all along. Never earlier than
+    /// the window's own start.
     public var earliestData: Date?
     /// Unranked; each consumer ranks by the metric it is showing.
     public var rows: [AppUsageRow] = []
@@ -176,44 +215,85 @@ public final class UsageLedger {
     /// records: an idle machine was observed idle, and that observation is
     /// exactly what keeps the coverage figure honest.
     public func record(_ deltas: [AppWorkDelta], endingAt date: Date, interval: TimeInterval) {
-        let stamp = Int64((date.timeIntervalSince1970 / Self.bucketWidth).rounded(.down))
-        if stamp != currentStamp {
-            flushCurrent()
-            currentStamp = stamp
-            // A clock rollback can revisit a flushed minute. Move its earlier
-            // work back into the hot bucket immediately: reports exclude the
-            // current stamp from the ring, so leaving it there hides that work
-            // until the next rollover.
-            if stamp >= 0 {
-                let index = Int(stamp % Int64(Self.bucketCount))
-                if buckets[index].stamp == stamp {
-                    current = Dictionary(uniqueKeysWithValues:
-                        buckets[index].entries.map { ($0.id, $0.totals) })
-                    currentCovered = buckets[index].coveredSeconds
-                    buckets[index] = Bucket()
-                    flushGeneration &+= 1
-                }
+        let interval = max(0, interval)
+        let end = date.timeIntervalSince1970
+        let stamp = Self.minute(of: end)
+
+        // A window that began in the previous minute is split at the
+        // boundary, in proportion to time: six seconds ending at :02 are four
+        // seconds of the minute before and two of this one. Filed whole into
+        // the later minute, they made it hold more than a minute of work, and
+        // the coverage that work is divided by could not follow it past sixty
+        // seconds. Only when the earlier minute is the one being accumulated,
+        // or is newer than anything recorded — never reaching back past a
+        // clock that stepped backwards.
+        let before = Double(stamp) * Self.bucketWidth - (end - interval)
+        guard before > 0, before < Self.bucketWidth, currentStamp < stamp else {
+            enter(stamp)
+            accumulate(deltas, seconds: interval)
+            return
+        }
+        let parts = deltas.map { $0.split(at: before / interval) }
+        enter(stamp - 1)
+        accumulate(parts.map(\.0), seconds: before)
+        // A window ending exactly on the boundary belongs wholly to the
+        // minute before; the new one starts with the next sample.
+        if interval > before {
+            enter(stamp)
+            accumulate(parts.map(\.1), seconds: interval - before)
+        }
+    }
+
+    private static func minute(of seconds: TimeInterval) -> Int64 {
+        Int64((seconds / bucketWidth).rounded(.down))
+    }
+
+    /// Makes `stamp` the minute being accumulated, flushing the one before.
+    private func enter(_ stamp: Int64) {
+        guard stamp != currentStamp else { return }
+        flushCurrent()
+        currentStamp = stamp
+        // A clock rollback can revisit a flushed minute. Move its earlier
+        // work back into the hot bucket immediately: reports exclude the
+        // current stamp from the ring, so leaving it there hides that work
+        // until the next rollover.
+        if stamp >= 0 {
+            let index = Int(stamp % Int64(Self.bucketCount))
+            if buckets[index].stamp == stamp {
+                current = Dictionary(uniqueKeysWithValues:
+                    buckets[index].entries.map { ($0.id, $0.totals) })
+                currentCovered = buckets[index].coveredSeconds
+                buckets[index] = Bucket()
+                flushGeneration &+= 1
             }
         }
-        currentCovered += max(0, interval)
+    }
 
+    private func accumulate(_ deltas: [AppWorkDelta], seconds: TimeInterval) {
+        currentCovered += seconds
         for delta in deltas {
             let id = internID(for: delta.attribution)
             var totals = current[id] ?? AppUsageTotals()
-            totals.add(delta, interval: interval)
+            totals.add(delta, interval: seconds)
             current[id] = totals
         }
     }
 
     /// Everything recorded inside the trailing `window`, current minute
-    /// included. The window is quantised outward to whole buckets, so the
-    /// oldest minute may be partially outside it — up to one bucket width of
-    /// slack on a question asked in tens of minutes.
+    /// included.
+    ///
+    /// Buckets are whole minutes and a window rarely starts on one, so the
+    /// oldest minute straddles the window's start. It counts for the share of
+    /// it inside the window — work and coverage alike, as if spread evenly
+    /// across the minute — rather than whole: whole, a one-minute window
+    /// asked at :55 summed nearly two minutes of work and divided it by one,
+    /// and every average it fed doubled.
     public func report(window: TimeInterval, now: Date = Date()) -> AppUsageReport {
         var report = AppUsageReport(window: window)
         let nowSeconds = now.timeIntervalSince1970
-        let cutoff = Int64(((nowSeconds - window) / Self.bucketWidth).rounded(.down))
-        let nowStamp = Int64((nowSeconds / Self.bucketWidth).rounded(.down))
+        let windowStart = nowSeconds - window
+        let cutoff = Self.minute(of: windowStart)
+        let nowStamp = Self.minute(of: nowSeconds)
 
         // The ring's contribution changes only when a minute is flushed or the
         // window's bucket bounds move — once a minute, not once a query. The
@@ -235,21 +315,48 @@ public final class UsageLedger {
         var merged = ring.merged
         var covered = ring.covered
         var earliest = ring.earliest
+        let boundaryShare = Self.share(
+            ofMinute: cutoff, from: windowStart, to: nowSeconds)
 
-        if currentStamp >= cutoff, currentStamp <= nowStamp {
-            covered += min(currentCovered, Self.bucketWidth)
-            earliest = min(earliest, currentStamp)
-            for (id, totals) in current {
-                var folded = merged[id] ?? AppUsageTotals()
-                folded.merge(totals)
-                merged[id] = folded
+        func fold(_ totals: AppUsageTotals, into id: Int32, share: Double) {
+            var folded = merged[id] ?? AppUsageTotals()
+            folded.merge(share < 1 ? totals.scaled(by: share) : totals)
+            merged[id] = folded
+        }
+
+        if let boundary = ring.boundary, boundaryShare > 0 {
+            covered += boundary.coveredSeconds * boundaryShare
+            earliest = min(earliest, cutoff)
+            for entry in boundary.entries {
+                fold(entry.totals, into: entry.id, share: boundaryShare)
             }
         }
 
-        report.coveredSeconds = min(covered, window)
+        if currentStamp >= cutoff, currentStamp <= nowStamp {
+            let share = currentStamp == cutoff ? boundaryShare : 1
+            if share > 0 {
+                covered += currentCovered * share
+                earliest = min(earliest, currentStamp)
+                for (id, totals) in current {
+                    fold(totals, into: id, share: share)
+                }
+            }
+        }
+
+        // Coverage can pass the window only where a clock stepped back and
+        // some minutes were watched twice. Clamping the seconds alone would
+        // leave the work of both passes over the seconds of one; scaling
+        // both keeps every average what was measured.
+        if covered > window, covered > 0 {
+            let share = max(0, window) / covered
+            merged = merged.mapValues { $0.scaled(by: share) }
+            covered = max(0, window)
+        }
+
+        report.coveredSeconds = covered
         if earliest != .max {
-            report.earliestData = Date(
-                timeIntervalSince1970: Double(earliest) * Self.bucketWidth)
+            report.earliestData = Date(timeIntervalSince1970: max(
+                Double(earliest) * Self.bucketWidth, windowStart))
         }
         report.rows = merged.map { id, totals in
             AppUsageRow(
@@ -270,12 +377,28 @@ public final class UsageLedger {
     }
 
     private struct RingScan {
+        /// The whole minutes inside the window.
         var merged: [Int32: AppUsageTotals] = [:]
         var covered: Double = 0
         var earliest = Int64.max
+        /// The minute the window starts in, kept apart: how much of it
+        /// counts depends on the second the question is asked, which the
+        /// memo does not key on.
+        var boundary: Bucket?
     }
 
     private var cachedRingScan: (key: RingScanKey, scan: RingScan)?
+
+    /// How much of minute `stamp` lies inside `from...to`, by time. A minute
+    /// still in progress counts only as far as `to`.
+    private static func share(
+        ofMinute stamp: Int64, from: TimeInterval, to: TimeInterval
+    ) -> Double {
+        let start = Double(stamp) * bucketWidth
+        let end = min(start + bucketWidth, to)
+        guard end > start else { return 0 }
+        return min(1, max(0, (end - max(from, start)) / (end - start)))
+    }
 
     private func scanRing(cutoff: Int64, nowStamp: Int64) -> RingScan {
         var scan = RingScan()
@@ -283,14 +406,20 @@ public final class UsageLedger {
         // there by record(), so the ring contains only other minutes.
         for bucket in buckets
         where bucket.stamp >= 0 && bucket.stamp != currentStamp {
-            guard bucket.stamp >= cutoff, bucket.stamp <= nowStamp else { continue }
-            scan.covered += min(bucket.coveredSeconds, Self.bucketWidth)
+            guard bucket.stamp > cutoff, bucket.stamp <= nowStamp else { continue }
+            // Not capped at a minute: the work beside it is not, and a
+            // minute a clock stepped back into really was watched for longer.
+            scan.covered += bucket.coveredSeconds
             scan.earliest = min(scan.earliest, bucket.stamp)
             for entry in bucket.entries {
                 var totals = scan.merged[entry.id] ?? AppUsageTotals()
                 totals.merge(entry.totals)
                 scan.merged[entry.id] = totals
             }
+        }
+        if cutoff >= 0, cutoff != currentStamp {
+            let bucket = buckets[Int(cutoff % Int64(Self.bucketCount))]
+            if bucket.stamp == cutoff, cutoff <= nowStamp { scan.boundary = bucket }
         }
         return scan
     }
@@ -344,5 +473,12 @@ extension UInt64 {
     public mutating func addSaturating(_ other: UInt64) {
         let (sum, overflow) = addingReportingOverflow(other)
         self = overflow ? .max : sum
+    }
+
+    /// `fraction` (0...1) of this value, rounded, and never more than the
+    /// value itself — `Double(UInt64.max)` rounds up past it.
+    fileprivate func share(_ fraction: Double) -> UInt64 {
+        let scaled = (Double(self) * Swift.min(1, Swift.max(0, fraction))).rounded()
+        return scaled >= Double(self) ? self : UInt64(scaled)
     }
 }

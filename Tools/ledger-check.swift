@@ -119,10 +119,60 @@ enum LedgerCheck {
             window: day, now: base.addingTimeInterval(day + 75))
         let wrappedA = wrapped.rows.first { $0.attribution.key == "app:/A" }
         let wrappedC = wrapped.rows.first { $0.attribution.key == "app:/C" }
-        check(wrappedA?.totals.cpuNanos == 4_000_000_000 - 3_000_000_000,
-              "a lapped slot is evicted; untouched minutes survive")
+        // The window starts 15 s into the surviving minute, which therefore
+        // counts for the 45 s of it inside.
+        check(wrappedA?.totals.cpuNanos == (4_000_000_000 - 3_000_000_000) / 4 * 3,
+              "a lapped slot is evicted; untouched minutes survive, for their share of the window")
         check(wrappedC?.totals.cpuNanos == 8_000_000_000,
               "the slot's new occupant reports in full")
+
+        // Windows that start partway through a minute, asked at every second
+        // of the minute, with samples straddling the minute boundaries as the
+        // background cadence makes them. A steady app — one core busy, a
+        // gigabyte held — must average exactly that over any window: the
+        // work summed and the seconds it is divided by have to span the
+        // same stretch of time.
+        for cadence in [6.0, 7.0] {
+            let steady = UsageLedger()
+            var end = 2.5
+            var worst = (cpu: 0.0, memory: 0.0, covered: 0.0)
+            var aboveWindow = false
+            var memoryOverPeak = false
+            while end < 20 * 60 {
+                steady.record(
+                    [delta("app:/Steady", cpu: UInt64(cadence * 1e9), memory: 1 << 30)],
+                    endingAt: base.addingTimeInterval(end), interval: cadence)
+                for window in [60.0, 300.0] where end > window + 60 {
+                    for wait in [0.0, cadence / 2, cadence - 0.01] {
+                        let report = steady.report(
+                            window: window, now: base.addingTimeInterval(end + wait))
+                        guard let totals = report.rows.first?.totals else { continue }
+                        let covered = report.coveredSeconds
+                        let cpu = Double(totals.cpuNanos) / 1e9 / covered
+                        let memory = Double(totals.memoryByteSeconds) / covered
+                        worst.cpu = max(worst.cpu, abs(cpu - 1))
+                        worst.memory = max(worst.memory, abs(memory / Double(1 << 30) - 1))
+                        // Only the seconds since the newest sample are unseen —
+                        // to within the even-spread estimate for a window that
+                        // starts inside a minute still being filled.
+                        worst.covered = max(worst.covered, abs(window - wait - covered))
+                        aboveWindow = aboveWindow || covered > window + 1e-9
+                        memoryOverPeak = memoryOverPeak
+                            || memory > Double(totals.peakMemoryBytes) * (1 + 1e-9)
+                    }
+                }
+                end += cadence
+            }
+            check(worst.cpu < 1e-6,
+                  "a steady core averages one core over windows starting mid-minute "
+                  + "(\(Int(cadence))s cadence, worst error \(worst.cpu))")
+            check(worst.memory < 1e-6 && !memoryOverPeak,
+                  "a steady footprint averages itself and never exceeds its peak "
+                  + "(\(Int(cadence))s cadence, worst error \(worst.memory))")
+            check(worst.covered < 0.5 && !aboveWindow,
+                  "coverage is the window less the seconds since the last sample "
+                  + "(\(Int(cadence))s cadence, worst error \(worst.covered)s)")
+        }
 
         // Saturation: absurd counters pin at the ceiling instead of wrapping.
         let saturated = UsageLedger()

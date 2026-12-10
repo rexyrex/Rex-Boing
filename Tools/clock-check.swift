@@ -55,6 +55,24 @@ struct ClockCheck {
         check(report.rows.first?.totals.cpuNanos == 200 && report.coveredSeconds == 40,
               "rolling forward preserves totals and coverage without double counting")
 
+        // A clock that steps back a minute has the same minute watched twice:
+        // two minutes of half a core filed under one. A one-minute window
+        // over it reports one minute of coverage and still half a core,
+        // rather than a minute of coverage with two minutes of work on it.
+        let twice = UsageLedger()
+        var half = work
+        half.cpuNanos = 5_000_000_000
+        for _ in 0..<2 {
+            for second in stride(from: 10.0, through: 60, by: 10) {
+                twice.record([half], endingAt: base.addingTimeInterval(second), interval: 10)
+            }
+        }
+        let watchedTwice = twice.report(window: 60, now: base.addingTimeInterval(60))
+        let halfCore = Double(watchedTwice.rows.first?.totals.cpuNanos ?? 0) / 1e9
+            / watchedTwice.coveredSeconds
+        check(watchedTwice.coveredSeconds == 60 && abs(halfCore - 0.5) < 1e-9,
+              "a minute watched twice reports the window's seconds and the rate it saw (\(halfCore))")
+
         // The per-minute tier, fed what the graph rings are fed.
         var minutes = MinuteHistory()
         var rings = MetricsHistory()
