@@ -107,6 +107,10 @@ final class IOReportSampler {
             let simpleValue = symbol("IOReportSimpleGetIntegerValue", as: SimpleValueFn.self)
         else { return nil }
 
+        let efficiencyStates = Self.frequencyTable(key: "voltage-states1-sram")
+        let performanceStates = Self.frequencyTable(key: "voltage-states5-sram")
+        let gpuStates = Self.frequencyTable(key: "voltage-states9")
+
         // Energy for the power readout; the two state groups for clock speeds.
         let requested: [(String, String?)] = [
             ("Energy Model", nil),
@@ -122,6 +126,20 @@ final class IOReportSampler {
             if group == "Energy Model" {
                 Self.pruneEnergyChannels(channels, name: channelName)
             }
+            // A state group is only worth reading where it can become a clock.
+            // The CPU group is far from free: the kernel collects every core's
+            // residency for it, about 10 ms of CPU per read on an M5 Ultra,
+            // where the channels are named per die (`DIE_0_PCPU_CPU0`) and
+            // none of them maps onto a frequency table here — so every power
+            // sample, dashboard closed or not, paid that for a clock it could
+            // never show. Skipping the subscription changes no reading.
+            if group == "CPU Stats", !Self.yieldsClock(
+                channels, name: channelName,
+                efficiency: !efficiencyStates.isEmpty,
+                performance: !performanceStates.isEmpty) {
+                continue
+            }
+            if group == "GPU Stats", gpuStates.isEmpty { continue }
             if let existing = merged {
                 mergeChannels(existing, channels, nil)
             } else {
@@ -153,9 +171,9 @@ final class IOReportSampler {
         self.subscription = subscription
         self.subscribedChannels = subscribedChannels
 
-        self.efficiencyStates = Self.frequencyTable(key: "voltage-states1-sram")
-        self.performanceStates = Self.frequencyTable(key: "voltage-states5-sram")
-        self.gpuStates = Self.frequencyTable(key: "voltage-states9")
+        self.efficiencyStates = efficiencyStates
+        self.performanceStates = performanceStates
+        self.gpuStates = gpuStates
 
         // Prime both baselines so the first real sample is meaningful.
         if let first = createSamples(subscription, subscribedChannels, nil)?.takeRetainedValue() {
@@ -213,13 +231,11 @@ final class IOReportSampler {
             case "CPU Stats":
                 let subgroup = (channelSubGroup(channel)?.takeUnretainedValue() as String?) ?? ""
                 guard subgroup == "CPU Core Performance States" else { break }
-                // Channel names are cluster-scoped: `ECPU`, `PCPU`, `ECPU0`, …
                 let name = (channelName(channel)?.takeUnretainedValue() as String?) ?? ""
-                let upper = name.uppercased()
-                if upper.hasPrefix("E") {
-                    accumulate(channel, into: &efficiencyAccumulator)
-                } else if upper.hasPrefix("P") {
-                    accumulate(channel, into: &performanceAccumulator)
+                switch Self.cluster(ofChannel: name) {
+                case .efficiency?: accumulate(channel, into: &efficiencyAccumulator)
+                case .performance?: accumulate(channel, into: &performanceAccumulator)
+                case nil: break
                 }
 
             case "GPU Stats":
@@ -435,6 +451,36 @@ final class IOReportSampler {
     }
 
     // MARK: - Residency
+
+    private enum Cluster { case efficiency, performance }
+
+    /// Which cluster's clock a CPU performance-state channel feeds. Channel
+    /// names are cluster-scoped: `ECPU`, `PCPU`, `ECPU0`, …
+    private static func cluster(ofChannel name: String) -> Cluster? {
+        let upper = name.uppercased()
+        if upper.hasPrefix("E") { return .efficiency }
+        if upper.hasPrefix("P") { return .performance }
+        return nil
+    }
+
+    /// Whether any channel in the CPU state group would be read into a clock
+    /// this machine has a frequency table for. A list that cannot be read is
+    /// given the benefit of the doubt, as `pruneEnergyChannels` does.
+    private static func yieldsClock(
+        _ channels: CFMutableDictionary, name: ChannelStringFn,
+        efficiency: Bool, performance: Bool
+    ) -> Bool {
+        guard efficiency || performance else { return false }
+        guard let all = (channels as NSDictionary)["IOReportChannels"] as? [CFDictionary]
+        else { return true }
+        return all.contains { channel in
+            switch cluster(ofChannel: (name(channel)?.takeUnretainedValue() as String?) ?? "") {
+            case .efficiency?: return efficiency
+            case .performance?: return performance
+            case nil: return false
+            }
+        }
+    }
 
     /// Weighted mean of the DVFS frequency table over the interval, ignoring
     /// idle/off states so the number reads as "clock while actually running"
