@@ -75,9 +75,11 @@ final class SleepAssertionSampler {
                 // behalf of the app actually playing — coreaudiod for Music —
                 // and the on-behalf pid is the honest answer to "who". The key
                 // is not in the public header but is present in what powerd
-                // returns; absent, the owner stands.
-                let pid = (assertion["AssertionOnBehalfOfPID"] as? Int32)
-                    ?? Int32(truncating: owner)
+                // returns; absent, the owner stands. So does a zero or
+                // negative one, which names no process — pid 0 is the kernel.
+                let onBehalf = (assertion["AssertionOnBehalfOfPID"] as? Int32)
+                    .flatMap { $0 > 0 ? $0 : nil }
+                let pid = onBehalf ?? Int32(truncating: owner)
 
                 var blocker = blockers[pid]
                     ?? SleepBlocker(pid: pid, name: name(for: pid))
