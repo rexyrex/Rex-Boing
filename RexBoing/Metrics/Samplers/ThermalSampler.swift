@@ -119,11 +119,13 @@ final class ThermalSampler {
         } else if !headlineKeys.isEmpty,
                   Cadence.isDue(lastCalibrationUptime, every: calibrationInterval, at: uptime) {
             apply(readSensors(keys: headlineKeys), complete: false)
+            refreshFanSpeeds()
             lastEssentialRefreshUptime = uptime
             lastCalibrationUptime = uptime
         } else if Cadence.isDue(
             lastEssentialRefreshUptime, every: essentialRefreshInterval, at: uptime) {
             apply(readSensors(keys: essentialKeys), complete: false)
+            refreshFanSpeeds()
             lastEssentialRefreshUptime = uptime
         }
 
@@ -218,6 +220,22 @@ final class ThermalSampler {
         freshKeys = Set(uniqueReadings.map(\.key))
         if complete || cachedSensors.count == uniqueReadings.count {
             lastCompletePeak = uniqueReadings.map(\.celsius).max()
+        }
+    }
+
+    /// Fan speeds used to be read only with the full sensor pass, which runs
+    /// only while the dashboard is open — so with it closed, anything else
+    /// reporting fans (the stats broadcast a Stream Deck key shows) carried
+    /// the speed from whenever the dashboard was last open, or from launch.
+    /// A speed is one SMC read per fan, so it rides along with the headline
+    /// passes; the fan count and limits stay with the full one. A failed read
+    /// keeps the last speed rather than dropping the fan from the card.
+    private func refreshFanSpeeds() {
+        guard let smc else { return }
+        for position in cachedFans.indices {
+            if let rpm = smc.fanRPM(index: cachedFans[position].index) {
+                cachedFans[position].rpm = rpm
+            }
         }
     }
 

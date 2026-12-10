@@ -148,6 +148,12 @@ final class SMCService {
         }
     }
 
+    /// One fan's current speed alone — the only part of `fans()` that moves
+    /// between full reads.
+    func fanRPM(index: Int) -> Double? {
+        readFloat(key: "F\(index)Ac")
+    }
+
     // MARK: - Typed reads
 
     private func readUInt8(key: String) -> UInt8? {
