@@ -30,6 +30,12 @@ final class MonitorFeed: ObservableObject {
     /// Advances with `snapshot`, never on its own, so it needs no publisher.
     private(set) var history: MetricsHistory
     @Published private(set) var isReady: Bool
+    /// Whether the window is being shown — what the mascot's animation
+    /// follows. Unlike the cards, the mascot does not wait for a sample to
+    /// redraw: a SwiftUI timeline keeps drawing at its full rate in a window
+    /// nobody can see, measured at about three percent of a core for the
+    /// toolbar's one small character.
+    @Published private(set) var isLive = false
 
     private let engine: MetricsEngine
     private var subscription: AnyCancellable?
@@ -44,16 +50,23 @@ final class MonitorFeed: ObservableObject {
     func resume() {
         guard subscription == nil else { return }
         pull()
+        isLive = true
         // A turn of the main queue later rather than inside the engine's own
         // assignment: by then the history, the process history and the
         // first-sample flag have all caught up with the snapshot.
+        //
+        // Past the first value: `@Published` replays its current one to a
+        // new subscriber, and that is the sample `pull` has just taken — a
+        // second render of the whole board, for nothing, on every return.
         subscription = engine.$snapshot
+            .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.pull() }
     }
 
     func pause() {
         subscription = nil
+        isLive = false
     }
 
     private func pull() {
@@ -242,11 +255,12 @@ struct MonitorView: View {
         ToolbarItem(placement: .navigation) {
             // The character on duty, running here at the pace it runs in the
             // menu bar — the window's proof of life, and the one thing in it
-            // that says how busy the Mac is without a number.
+            // that says how busy the Mac is without a number. Still while the
+            // window cannot be seen, along with the feed.
             RexMascot(
                 visualizer: preferences.visualizer,
                 load: snapshot.cpu.total,
-                animated: preferences.animation.isAnimated,
+                animated: preferences.animation.isAnimated && feed.isLive,
                 color: Palette.cpu)
                 .padding(.horizontal, 4)
                 .help("\(preferences.visualizer.name) — pace follows CPU load")
@@ -412,6 +426,12 @@ final class MonitorWindowController: NSObject, NSWindowDelegate {
     /// Whether this window is holding the dashboard's detailed sampling.
     private var holdingSampling = false
     private var floats: AnyCancellable?
+    private var displays: DisplaySleepWatch?
+
+    override init() {
+        super.init()
+        displays = DisplaySleepWatch { [weak self] in self?.updateLiveness() }
+    }
 
     /// On screen, minimised, or on another Space — anything but closed.
     var isOpen: Bool { window?.contentViewController != nil }
@@ -512,12 +532,17 @@ final class MonitorWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// A minimised, covered or other-Space window shows nothing, so it gives
-    /// the detailed sampling back and stops redrawing; the menu bar's own
-    /// cadence keeps the history filling for when it is seen again.
+    /// A minimised, covered or other-Space window shows nothing, and nor does
+    /// any window while the displays sleep, so it gives the detailed sampling
+    /// back and stops redrawing; the menu bar's own cadence keeps the history
+    /// filling for when it is seen again.
     func windowDidChangeOcclusionState(_ notification: Notification) {
+        updateLiveness()
+    }
+
+    private func updateLiveness() {
         guard let window, window.contentViewController != nil else { return }
-        setLive(window.occlusionState.contains(.visible))
+        setLive(window.occlusionState.contains(.visible) && displays?.isAsleep != true)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -537,6 +562,45 @@ final class MonitorWindowController: NSObject, NSWindowDelegate {
                 guard !MonitorWindowController.shared.isOpen else { return }
                 NSApp.setActivationPolicy(.accessory)
             }
+        }
+    }
+}
+
+// MARK: - Display sleep
+
+/// Tells a window's controller when every display goes to sleep and when they
+/// wake.
+///
+/// Occlusion covers a window minimised, covered or on another Space, but a
+/// sleeping display is not something AppKit promises to report that way, and
+/// a SwiftUI timeline draws on whether or not anyone is looking. The status
+/// item watches the same two notifications for the same reason.
+@MainActor
+final class DisplaySleepWatch {
+    private(set) var isAsleep = false
+    private var observers: [NSObjectProtocol] = []
+
+    init(onChange: @escaping @MainActor @Sendable () -> Void) {
+        let center = NSWorkspace.shared.notificationCenter
+        for (name, asleep) in [
+            (NSWorkspace.screensDidSleepNotification, true),
+            (NSWorkspace.screensDidWakeNotification, false),
+        ] {
+            observers.append(center.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.isAsleep != asleep else { return }
+                    self.isAsleep = asleep
+                    onChange()
+                }
+            })
+        }
+    }
+
+    isolated deinit {
+        for observer in observers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
     }
 }
