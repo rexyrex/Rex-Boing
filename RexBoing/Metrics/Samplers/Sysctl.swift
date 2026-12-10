@@ -134,16 +134,80 @@ enum HostInfo {
         return nil
     }
 
-    /// Core layout in `host_processor_info` order: efficiency cores come first
-    /// on Apple silicon, so the perf-level counts map directly onto the array.
+    /// Core layout in `host_processor_info` order.
+    ///
+    /// The perf-level counts say how many cores of each kind there are, not
+    /// where they sit. One die numbers its low tier first, so the counts were
+    /// laid out as all efficiency then all performance — but an Ultra repeats
+    /// that layout per die. An M5 Ultra numbers its CPUs 0–9 M, 10–14 P,
+    /// 15–24 M, 25–29 P, and the one-die layout filed five of its P cores as
+    /// efficiency and five M cores as performance, so both cluster loads
+    /// averaged the wrong cores. The device tree names each CPU's cluster
+    /// type against its logical id, the index the load counters use; the
+    /// one-die layout stays as the fallback where that cannot be read or does
+    /// not add up to the perf-level counts.
     static func coreKinds() -> [CoreKind] {
         let host = current
         guard host.isAppleSilicon, host.efficiencyCores + host.performanceCores == host.logicalCores
         else {
             return Array(repeating: .unknown, count: max(host.logicalCores, 1))
         }
+        if let layout = deviceTreeCoreKinds(count: host.logicalCores),
+           layout.filter({ $0 == .efficiency }).count == host.efficiencyCores,
+           layout.filter({ $0 == .performance }).count == host.performanceCores {
+            return layout
+        }
         return Array(repeating: .efficiency, count: host.efficiencyCores)
             + Array(repeating: .performance, count: host.performanceCores)
+    }
+
+    /// Each logical CPU's tier from the `cluster-type` of its node under
+    /// `/cpus`: of the two types present, the lower is efficiency and the
+    /// higher performance — `E` and `P` through M4, and on the M5 Ultra `M`
+    /// (perflevel1, "Performance") and `P` (perflevel0, "Super"). `nil`
+    /// unless every CPU below `count` appears exactly once with one of two
+    /// known types.
+    private static func deviceTreeCoreKinds(count: Int) -> [CoreKind]? {
+        let tiers: [UInt8] = Array("EMP".utf8)
+        let cpus = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
+        guard cpus != 0, count > 0 else { return nil }
+        defer { IOObjectRelease(cpus) }
+        var children: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(cpus, "IODeviceTree", &children) == KERN_SUCCESS
+        else { return nil }
+        defer { IOObjectRelease(children) }
+
+        var types = [UInt8?](repeating: nil, count: count)
+        while case let cpu = IOIteratorNext(children), cpu != 0 {
+            defer { IOObjectRelease(cpu) }
+            guard let id = registryInteger(cpu, "logical-cpu-id") else { continue }
+            guard id >= 0, id < count, types[id] == nil,
+                  let type = registryBytes(cpu, "cluster-type")?.first,
+                  tiers.contains(type)
+            else { return nil }
+            types[id] = type
+        }
+        let present = tiers.filter { types.contains($0) }
+        guard !types.contains(nil), present.count == 2 else { return nil }
+        return types.map { $0 == present[0] ? .efficiency : .performance }
+    }
+
+    /// A device-tree number, published either as a number or as raw
+    /// little-endian bytes.
+    private static func registryInteger(_ entry: io_registry_entry_t, _ key: String) -> Int? {
+        guard let value = IORegistryEntryCreateCFProperty(
+            entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+        else { return nil }
+        if let number = value as? NSNumber { return number.intValue }
+        guard let data = value as? Data, (1...8).contains(data.count) else { return nil }
+        return data.reversed().reduce(0) { $0 << 8 | Int($1) }
+    }
+
+    private static func registryBytes(_ entry: io_registry_entry_t, _ key: String) -> Data? {
+        let value = IORegistryEntryCreateCFProperty(
+            entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+        if let data = value as? Data { return data }
+        return (value as? String).map { Data($0.utf8) }
     }
 }
 

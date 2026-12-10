@@ -90,6 +90,41 @@ enum MetricsCheck {
         check(cpuReading.processCount > 0 && cpuReading.threadCount >= cpuReading.processCount,
               "kernel task/thread totals are populated")
 
+        // Each core's kind against the device tree, read here independently:
+        // every core of one cluster type under one kind, the types under
+        // different kinds. An Ultra numbers its cores die by die, which the
+        // old all-efficiency-then-all-performance layout got wrong.
+        let host = HostInfo.current
+        let kinds = cpuReading.coreKinds
+        var kindsByType: [UInt8: Set<CoreKind>] = [:]
+        let cpuNodes = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
+        var cpuChildren: io_iterator_t = 0
+        if cpuNodes != 0,
+           IORegistryEntryGetChildIterator(cpuNodes, "IODeviceTree", &cpuChildren) == KERN_SUCCESS {
+            while case let node = IOIteratorNext(cpuChildren), node != 0 {
+                func property(_ key: String) -> Any? {
+                    IORegistryEntryCreateCFProperty(node, key as CFString, kCFAllocatorDefault, 0)?
+                        .takeRetainedValue()
+                }
+                if let id = (property("logical-cpu-id") as? NSNumber)?.intValue,
+                   kinds.indices.contains(id),
+                   let type = (property("cluster-type") as? Data)?.first {
+                    kindsByType[type, default: []].insert(kinds[id])
+                }
+                IOObjectRelease(node)
+            }
+            IOObjectRelease(cpuChildren)
+        }
+        if cpuNodes != 0 { IOObjectRelease(cpuNodes) }
+        check(kindsByType.count < 2 || (kindsByType.values.allSatisfy { $0.count == 1 }
+                && Set(kindsByType.values.compactMap(\.first)).count == kindsByType.count),
+              "core kinds follow the device tree's cluster types")
+        check(!host.isAppleSilicon
+                || host.efficiencyCores + host.performanceCores != host.logicalCores
+                || (kinds.filter { $0 == .efficiency }.count == host.efficiencyCores
+                    && kinds.filter { $0 == .performance }.count == host.performanceCores),
+              "core kinds add up to the perf-level counts")
+
         check(memoryReading.total == HostInfo.current.memoryBytes,
               "memory total matches the host")
         check(memoryReading.used <= memoryReading.total,
@@ -213,6 +248,7 @@ enum MetricsCheck {
         print(String(
             format: "CPU %.1f%% · %d tasks · %d threads",
             cpuReading.total * 100, cpuReading.processCount, cpuReading.threadCount))
+        print("Cores \(kinds.map(\.rawValue).joined())")
         print("Memory \(Format.bytes(memoryReading.used)) of \(Format.bytes(memoryReading.total))")
         print("GPU \(gpuReading.available ? Format.percent(gpuReading.utilization) : "unavailable")")
         print("Thermals \(thermalReading.sensors.count) sensors · "
