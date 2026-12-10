@@ -86,8 +86,17 @@ public final class SnapshotSampler: @unchecked Sendable {
     private var cachedSystemPower = SystemPowerSampler.Reading()
     private let backgroundPowerInterval: TimeInterval = 2
 
-    /// How often processes are re-enumerated when nobody is looking.
-    private let backgroundProcessInterval: TimeInterval = 6
+    /// How often processes are re-enumerated when nobody is looking. `nil`
+    /// stops the background scan altogether, leaving the table to live
+    /// sampling, explicit refreshes and the one re-priming pass a resync
+    /// takes — for a host that never reads it, such as Rex Boing Remote's
+    /// vitals stream. A host that keeps one table every so often does better
+    /// to set that period here than to drop tables: each table's rates then
+    /// cover the whole time since the one before. Keep it inside the 30 s
+    /// window every rate sampler trusts, or each table's deltas are thrown
+    /// away as implausible. Written on the sampler's queue, like the flags
+    /// above.
+    public var backgroundProcessInterval: TimeInterval? = 6
 
     /// Sleep assertions move on the order of app launches and media starting
     /// or stopping, and only the dashboard's power card shows them — so they
@@ -345,6 +354,7 @@ public final class SnapshotSampler: @unchecked Sendable {
         // the dashboard was open.
         let foreground = max(0.4, refreshInterval)
         if liveProcessSampling { return elapsed >= foreground - Cadence.slack }
+        guard let backgroundProcessInterval else { return false }
 
         // Sampling can only land on an engine tick. Aim for the nearest tick to
         // six seconds instead of always rounding upward: at the 5 s refresh
