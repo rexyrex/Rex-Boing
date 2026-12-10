@@ -895,7 +895,12 @@ public struct StorageCard: View {
             HStack(spacing: 6) {
                 Text(snapshot.disk.volumeName).metricLabel()
                 Spacer(minLength: 4)
-                Text("\(Format.diskBytes(snapshot.disk.available)) available of \(Format.diskBytes(snapshot.disk.capacity))")
+                // Capacity is measured only while a dashboard is open, so the
+                // first frame of the first opening can land before it has
+                // been — a dash, rather than "Zero KB available of Zero KB".
+                Text(snapshot.disk.capacity > 0
+                     ? "\(Format.diskBytes(snapshot.disk.available)) available of \(Format.diskBytes(snapshot.disk.capacity))"
+                     : "—")
                     .metricValue(size: 10.5)
                     .foregroundStyle(.secondary)
             }
