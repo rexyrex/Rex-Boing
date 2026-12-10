@@ -65,7 +65,10 @@ final class StatsBroadcaster: NSObject {
             }
             return
         }
-        guard engine?.hasReceivedFirstSample == true, uptime - lastSent >= Self.minimumInterval - 0.05,
+        // Not a resync tick (launch, wake, the display waking): its CPU,
+        // network and disk rates are blanked to zero, and an asker would
+        // show a moment of idle that never happened. The next tick has them.
+        guard engine?.latestTickHasRates == true, uptime - lastSent >= Self.minimumInterval - 0.05,
               let payload = Self.payload(for: snapshot) else { return }
         lastSent = uptime
         DistributedNotificationCenter.default().postNotificationName(
