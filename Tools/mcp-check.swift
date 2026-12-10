@@ -524,6 +524,10 @@ struct MCPCheck {
         let local = Calendar(identifier: .gregorian).date(from: components)
         check(MCPTime.moment("2026-11-19T14:05", now: now) == local && MCPTime.moment("2026-11-19 14:05:00", now: now) == local,
               "moments without an offset are this Mac's time")
+        check(MCPTime.moment("2026-11-19T05:05Z", now: now) == Date(timeIntervalSince1970: 1_795_064_700)
+              && MCPTime.moment("2026-11-19T14:05+09:00", now: now) == Date(timeIntervalSince1970: 1_795_064_700)
+              && MCPTime.moment("2026-11-19 14:05+09:00", now: now) == Date(timeIntervalSince1970: 1_795_064_700),
+              "moments: seconds are optional with an offset too")
         check(MCPTime.moment("yesterday-ish", now: now) == nil, "a moment that is neither ISO 8601 nor a duration is rejected")
         check(isISO(.string(MCPTime.iso(now))) && !MCPTime.iso(now).hasSuffix("Z") || TimeZone.current.secondsFromGMT() == 0,
               "times go out as ISO 8601 with the local offset")

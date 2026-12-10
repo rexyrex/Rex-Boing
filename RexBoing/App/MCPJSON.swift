@@ -309,8 +309,13 @@ enum MCPTime {
                 text.index(text.startIndex, offsetBy: 10)...text.index(text.startIndex, offsetBy: 10),
                 with: "T")
         }
-        // Seconds are optional in what people type.
-        if text.count == 16, text.contains("T") { text += ":00" }
+        // Seconds are optional in what people type, offset or not
+        // ("14:05", "14:05Z", "14:05+09:00").
+        let characters = Array(text)
+        if characters.count >= 16, characters[10] == "T", characters[13] == ":",
+           characters.count == 16 || "Z+-".contains(characters[16]) {
+            text.insert(contentsOf: ":00", at: text.index(text.startIndex, offsetBy: 16))
+        }
         for reader in readers {
             if let date = reader.date(from: text) { return date }
         }
