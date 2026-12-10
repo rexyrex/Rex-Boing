@@ -769,7 +769,9 @@ enum MCPPayload {
             sources["temperatureSensors"] = .bool(!snapshot.thermal.sensors.isEmpty)
             sources["fans"] = .bool(!snapshot.thermal.fans.isEmpty)
             sources["power"] = .bool(snapshot.power.hasAny)
-            sources["cpuClocks"] = .bool(snapshot.cpu.performanceClockMHz != nil)
+            // Either cluster: one that sat idle through the window has no
+            // clock to average, which is not a missing source.
+            sources["cpuClocks"] = .bool(snapshot.cpu.performanceClockMHz != nil || snapshot.cpu.efficiencyClockMHz != nil)
             sources["perProcessGPU"] = .bool(snapshot.processes.gpuAttributionAvailable)
             sources["battery"] = .bool(snapshot.battery.present)
         }
@@ -789,7 +791,9 @@ enum MCPPayload {
         perMinute["minutes"] = .int(inputs.minuteCoverage?.minutes ?? 0)
         if let coverage = inputs.minuteCoverage {
             perMinute["from"] = .time(coverage.oldest)
-            perMinute["to"] = .time(coverage.newest.addingTimeInterval(MinuteHistory.bucketWidth))
+            // The newest minute is usually still filling: it reaches now,
+            // not its end.
+            perMinute["to"] = .time(min(inputs.now, coverage.newest.addingTimeInterval(MinuteHistory.bucketWidth)))
         }
         history["vitalsPerMinute"] = perMinute.value
         var tables = JSONObject()

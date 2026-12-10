@@ -920,5 +920,21 @@ struct MCPCheck {
               && status["history"]?["vitalsPerMinute"]?["minutes"] == .int(1)
               && status["agentAccess"]?["leaseActive"] == true,
               "status reports sources, history reach and the lease")
+        // Fifteen seconds into a minute, with one sample in it so far.
+        var idlePerformance = richSnapshot()
+        idlePerformance.cpu.performanceClockMHz = nil
+        let midMinute = now.addingTimeInterval(-45)
+        var filling = MinuteHistory()
+        idlePerformance.timestamp = now.addingTimeInterval(-50)
+        filling.record(idlePerformance)
+        let idle = MCPPayload.status(MCPPayload.StatusInputs(
+            snapshot: idlePerformance, hasSample: true, samplingInterval: 1, samplingPaused: false,
+            leaseRemaining: nil, leaseStartedAt: nil, detailedSamplingSince: nil, messagesAnswered: 1,
+            fineCoverage: nil, minuteCoverage: filling.coverage, processTables: [], runningSince: nil, pid: 123,
+            executablePath: "/Applications/Rex Boing.app/Contents/MacOS/Rex Boing", now: midMinute))
+        check(idle["history"]?["vitalsPerMinute"]?["to"] == .time(midMinute),
+              "the minute tier reaches now, not the end of the minute still filling")
+        check(idle["sources"]?["cpuClocks"] == true,
+              "an idle performance cluster does not make the CPU clocks a missing source")
     }
 }
