@@ -208,8 +208,12 @@ public final class SnapshotSampler: @unchecked Sendable {
         if isResync {
             Self.clearIntervalDerivedValues(in: &next)
             // Do not reattach a rejected power or residency sample on the next
-            // background tick before IOReport is sampled again.
+            // background tick before IOReport is sampled again — and make that
+            // next tick the one that samples it. Left dated to this tick, the
+            // background cadence published no power and no clocks for two
+            // seconds after every launch and wake.
             cachedPower = IOReportSampler.Reading()
+            lastPowerSampleUptime = nil
         }
 
         attachProcesses(to: &next)
