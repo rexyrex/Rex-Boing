@@ -87,8 +87,14 @@ final class BatterySampler {
         metrics.cycleCount = integer("CycleCount")
         metrics.designCapacity = integer("DesignCapacity")
 
-        // Apple silicon reports `AppleRawMaxCapacity`; older units use `MaxCapacity`.
-        metrics.maxCapacity = integer("AppleRawMaxCapacity") ?? integer("MaxCapacity")
+        // Apple silicon reports `AppleRawMaxCapacity`; older units use
+        // `MaxCapacity`. On Apple silicon `MaxCapacity` is a percentage — 100
+        // — so the fallback only stands where it is in mAh like the design
+        // capacity it is compared with; otherwise health would read 1.7 %.
+        metrics.maxCapacity = integer("AppleRawMaxCapacity")
+            ?? integer("MaxCapacity").flatMap { maximum in
+                (metrics.designCapacity ?? 0) > 100 && maximum <= 100 ? nil : maximum
+            }
 
         // Hundredths of a degree Celsius.
         if let raw = integer("Temperature") { metrics.celsius = Double(raw) / 100 }
