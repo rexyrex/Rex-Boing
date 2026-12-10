@@ -82,20 +82,25 @@ public struct AppUsageList: View {
     private var rankedApps: [RankedApp] {
         guard let report, report.coveredSeconds > 0 else { return [] }
         let covered = report.coveredSeconds
+        // Ranked on the bare figure and cut to the rows on show before any
+        // text is made. A day's ledger holds every app that ran, and building
+        // each one's label — the memory and disk ones through a locked byte
+        // formatter — only to keep a dozen was most of what this cost.
         return report.rows
-            .compactMap { row -> RankedApp? in
+            .compactMap { row -> (row: AppUsageRow, value: Double)? in
                 let value = Self.value(of: row.totals, metric: metric, covered: covered)
-                guard value > 0 else { return nil }
-                return RankedApp(
-                    attribution: row.attribution,
-                    totals: row.totals,
-                    value: value,
-                    display: Self.display(of: row.totals, metric: metric, covered: covered),
-                    covered: covered)
+                return value > 0 ? (row, value) : nil
             }
             .sorted { $0.value > $1.value }
             .prefix(rowCount)
-            .map { $0 }
+            .map { ranked in
+                RankedApp(
+                    attribution: ranked.row.attribution,
+                    totals: ranked.row.totals,
+                    value: ranked.value,
+                    display: Self.display(of: ranked.row.totals, metric: metric, covered: covered),
+                    covered: covered)
+            }
     }
 
     /// The ranking scalar. Counters rank by total work; memory — a gauge — by
@@ -147,8 +152,15 @@ public struct AppUsageList: View {
     }
 
     private var emptyMessage: String {
-        guard report != nil else { return "Reading the ledger…" }
-        return "Nothing recorded in this window yet — history accrues while Rex Boing runs."
+        guard let report else { return "Reading the ledger…" }
+        // Watched, and still nothing to rank — no app touched the disk, or
+        // this Mac gave no per-process GPU figures — is not missing history,
+        // and saying history was still accruing pointed at a gap that is not
+        // there.
+        guard report.coveredSeconds > 0 else {
+            return "Nothing recorded in this window yet — history accrues while Rex Boing runs."
+        }
+        return "Nothing measurable over \(window.spoken)."
     }
 }
 
