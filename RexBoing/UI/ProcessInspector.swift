@@ -61,9 +61,9 @@ struct ProcessInspectorView: View {
                 empty
             }
         }
-        // Sized so the nine columns' minimum widths all fit without the last
+        // Sized so the ten columns' minimum widths all fit without the last
         // ones collapsing behind a horizontal scroll.
-        .frame(minWidth: 700, minHeight: 340)
+        .frame(minWidth: 780, minHeight: 340)
         // Switching resource re-ranks the list by the thing being looked at.
         // Any column the user then clicks still wins until they switch again.
         .onChange(of: metric) { _, new in sortOrder = Self.sort(by: new) }
@@ -364,6 +364,12 @@ struct ProcessInspectorView: View {
             }
             .width(min: 58, ideal: 70)
 
+            TableColumn("GPU Time", sortUsing: KeyPathComparator(\ProcessRow.gpuTimeNanoseconds, order: .reverse)) { row in
+                numeric(row.gpuTimeNanoseconds.map(Format.gpuTime) ?? "—", tint: nil)
+                    .help("Accumulated time on this process’s current GPU queues. A queue closing can reduce the total.")
+            }
+            .width(min: 78, ideal: 88)
+
             TableColumn("Memory", value: \.memoryBytes) { row in
                 numeric(Format.bytes(row.memoryBytes),
                         tint: row.memoryBytes > 0 ? Palette.memory : nil)
@@ -492,7 +498,7 @@ final class ProcessInspectorWindowController: NSObject, NSWindowDelegate {
         let window = NSWindow(contentViewController: hosting)
         window.title = "Process Breakdown"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 900, height: 460))
+        window.setContentSize(NSSize(width: 980, height: 460))
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()

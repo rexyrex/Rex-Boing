@@ -352,6 +352,7 @@ enum MCPPayload {
             object["startedAt"] = .time(Date(timeIntervalSince1970: Double(row.startTime) / 1_000_000))
         }
         object["gpuPercent"] = .number(row.gpuPercent, 1)
+        object["gpuTimeSeconds"] = .number(row.gpuTimeNanoseconds.map { Double($0) / 1e9 }, 3)
         // Another user's process is only visible through its GPU clients:
         // libproc refuses the rest, so the rest is left out rather than
         // reported as an idle process with no memory.

@@ -378,6 +378,9 @@ public struct ProcessRow: Identifiable, Hashable, Sendable {
     public var memoryBytes: UInt64 = 0
     /// Percent of GPU wall time consumed over the sample interval.
     public var gpuPercent: Double = 0
+    /// Driver-reported accumulated time across this process's current GPU queues.
+    /// A closed queue can reduce the total. Nil means no counter was reported.
+    public var gpuTimeNanoseconds: UInt64?
     public var energyImpact: Double = 0
     /// Bytes per second of real disk I/O over the sample interval — traffic
     /// that reached the device, so reads served from the page cache do not

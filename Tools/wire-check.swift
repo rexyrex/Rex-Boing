@@ -53,6 +53,7 @@ struct WireCheck {
         mac.disk.capacity = 500_000_000_000
         mac.disk.available = 200_000_000_000
         var row = ProcessRow(pid: 42, name: "Xcode")
+        row.gpuTimeNanoseconds = 4_123_456_789
         row.cpuPercent = 120
         row.memoryBytes = 3 << 30
         mac.processes.count = 512
@@ -86,6 +87,12 @@ struct WireCheck {
             check(sample.disk?.volumes?.first?.used == nil && back.disk.reserved == 0
                   && back.disk.fractionUsed == mac.disk.fractionUsed && mac.disk.fractionUsed == 0.6,
                   "a Mac volume has no reserve and is as full as before")
+            check(back.processes.leaders[.cpu]?.first?.gpuTimeNanoseconds == row.gpuTimeNanoseconds,
+                  "accumulated GPU time retains nanosecond precision")
+            var oldRow = WireProcessRow()
+            check(ProcessRow(wire: oldRow, pid: 43).gpuTimeNanoseconds == nil, "missing GPU time stays unavailable")
+            oldRow.gpuTimeNanoseconds = 0
+            check(ProcessRow(wire: oldRow, pid: 43).gpuTimeNanoseconds == 0, "a reported zero stays zero")
             check(back.processes.leaders[.cpu]?.first?.cpuPercent == 120
                   && back.processes.leaders[.memory]?.first?.memoryBytes == 3 << 30,
                   "process rankings survive")

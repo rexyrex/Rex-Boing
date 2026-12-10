@@ -641,7 +641,7 @@ struct MCPCheck {
             }
         }
         // Another user's GPU client: only its GPU share is readable.
-        leaders[.gpu]?[19] = ProcessRow(pid: 88, name: "WindowServer", startTime: 0, gpuPercent: 7)
+        leaders[.gpu]?[19] = ProcessRow(pid: 88, name: "WindowServer", startTime: 0, gpuPercent: 7, gpuTimeNanoseconds: 1_250_000_000)
         snapshot.processes.leaders = leaders
         snapshot.processes.count = 700
         snapshot.processes.sampledAt = now.addingTimeInterval(-0.4)
@@ -722,6 +722,7 @@ struct MCPCheck {
         let gpu = MCPPayload.processes(snapshot, sortBy: .gpu, limit: 20, now: now)
         let windowServer = gpu["processes"]?.arrayValue?.last
         check(windowServer?["name"] == "WindowServer" && windowServer?["gpuPercent"] == .int(7)
+              && windowServer?["gpuTimeSeconds"] == .double(1.25) && first?["gpuTimeSeconds"] == nil
               && windowServer?["cpuPercent"] == nil && windowServer?["memoryBytes"] == nil,
               "another user's GPU client carries only what could be read")
         check(gpu["truncated"] == false && size(gpu) < 12_000, "the largest ranking stays small (\(size(gpu)) bytes)")

@@ -143,10 +143,6 @@ final class ProcessSampler {
         let collectWork = !discardCounterDeltas
 
         let gpuTimes = gpuAttribution.accumulatedGPUTime()
-        // An empty result means the walk found nothing this pass, not that
-        // every client reset to zero. Recording zeroes would make the next
-        // sample credit each process with its entire lifetime of GPU time.
-        let gpuSampled = !gpuTimes.isEmpty
         metrics.gpuAttributionAvailable = gpuAttribution.available
 
         var rows: [ProcessRow] = []
@@ -224,7 +220,8 @@ final class ProcessSampler {
             // A missing client is not a zero counter. Drivers may omit a
             // client transiently even during a valid walk; retain absence so
             // its return cannot be charged its entire lifetime of GPU work.
-            let gpuNanos: UInt64? = gpuSampled ? gpuTimes[pid] : nil
+            let gpuNanos = gpuTimes[pid]
+            row.gpuTimeNanoseconds = gpuNanos
 
             // The ledger's copy of the same deltas the rate columns are about
             // to be derived from — work, not rates, because work sums exactly
@@ -319,7 +316,8 @@ final class ProcessSampler {
             var row = ProcessRow(
                 pid: pid,
                 name: gpuAttribution.name(for: pid) ?? "pid \(pid)",
-                startTime: startTime)
+                startTime: startTime,
+                gpuTimeNanoseconds: gpuNanos)
             if !discardCounterDeltas,
                let previous = baselines[pid], previous.startTime == startTime,
                let previousGPU = previous.gpuNanos, gpuNanos >= previousGPU {
@@ -661,15 +659,15 @@ final class GPUProcessAttribution {
                 .takeRetainedValue() as? NSArray
             else { continue }
 
-            var total: UInt64 = 0
+            var total: UInt64?
             for entry in usage {
                 guard let entry = entry as? NSDictionary else { continue }
                 guard let raw = entry["accumulatedGPUTime"] as? NSNumber else { continue }
                 let value = UInt64(max(0, raw.int64Value))
-                let (sum, overflow) = total.addingReportingOverflow(value)
+                let (sum, overflow) = (total ?? 0).addingReportingOverflow(value)
                 total = overflow ? UInt64.max : sum
             }
-            guard total > 0 else { continue }
+            guard let total else { continue }
             let previous = totals[pid, default: 0]
             let (sum, overflow) = previous.addingReportingOverflow(total)
             totals[pid] = overflow ? UInt64.max : sum

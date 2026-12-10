@@ -180,6 +180,12 @@ public enum Format {
         return "\(minutes)m"
     }
 
+    /// Elapsed GPU time retains tenths of a second even on long-running processes.
+    public static func gpuTime(_ nanoseconds: UInt64) -> String {
+        let duration = Duration.seconds(Double(nanoseconds) / 1e9)
+        return duration.formatted(.time(pattern: .hourMinuteSecond(padHourToLength: 1, fractionalSecondsLength: 1)))
+    }
+
     /// A short gap, in the units a person would use to say it.
     ///
     /// Separate from `duration`, which measures uptimes and rounds anything

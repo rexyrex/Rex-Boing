@@ -219,6 +219,12 @@ private struct ProcessRowView: View {
                         .metricValue(size: 11, weight: .semibold)
                         .foregroundStyle(accent)
                 }
+                if let gpuTimeLabel {
+                    Text(gpuTimeLabel)
+                        .dashFont(10)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
                 MiniBar(fraction: fraction, accent: accent, height: 3)
             }
         }
@@ -232,7 +238,13 @@ private struct ProcessRowView: View {
         .help(tooltip)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(row.displayName), \(metric.rawValue) \(metric.format(row))")
+        .accessibilityValue(gpuTimeLabel ?? "")
         .contextMenu { ProcessActions(row: row) }
+    }
+
+    private var gpuTimeLabel: String? {
+        guard metric == .gpu, let time = row.gpuTimeNanoseconds else { return nil }
+        return "GPU time \(Format.gpuTime(time))"
     }
 
     private var tooltip: String {

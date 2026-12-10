@@ -401,7 +401,7 @@ enum MCPCatalog {
             name: "get_processes",
             title: "Top processes",
             description: """
-            The processes using the most CPU, memory, GPU, energy or disk right now, ranked by sortBy, with pid, name, owning app, bundle identifier, executable path and start time, and all measures side by side: cpuPercent (percent of one core, so it can exceed 100), memoryBytes, gpuPercent, energyImpact (Rex Boing's score, about 100 mW per point) and energyWatts, disk read and write rates, wakeupsPerSecond and threads. Covers this user's processes, plus other users' processes that use the GPU such as WindowServer. For which apps did the most over a period, call get_app_usage; for a past moment, get_process_history.
+            The processes using the most CPU, memory, GPU, energy or disk right now, ranked by sortBy, with pid, name, owning app, bundle identifier, executable path and start time, and all measures side by side: cpuPercent (percent of one core, so it can exceed 100), memoryBytes, gpuPercent, gpuTimeSeconds (accumulated across the process’s current GPU queues when reported), energyImpact (Rex Boing's score, about 100 mW per point) and energyWatts, disk read and write rates, wakeupsPerSecond and threads. Covers this user's processes, plus other users' processes that use the GPU such as WindowServer. For which apps did the most over a period, call get_app_usage; for a past moment, get_process_history.
             """,
             properties: [
                 ("sortBy", choice(ProcessSort.self, default: .cpu, "The measure to rank by.")),

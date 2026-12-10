@@ -243,6 +243,7 @@ public struct WireProcessRow: Codable, Sendable {
     public var cpu: Double?
     public var memory: UInt64?
     public var gpu, energy, diskRead, diskWrite, wakeups: Double?
+    public var gpuTimeNanoseconds: UInt64?
     public var threads: Int?
 
     public init() {}
@@ -711,6 +712,7 @@ extension ProcessRow {
         cpuPercent = wire.cpu ?? 0
         memoryBytes = wire.memory ?? 0
         gpuPercent = wire.gpu ?? 0
+        gpuTimeNanoseconds = wire.gpuTimeNanoseconds
         energyImpact = wire.energy ?? 0
         diskReadBytesPerSecond = wire.diskRead ?? 0
         diskWriteBytesPerSecond = wire.diskWrite ?? 0
@@ -966,6 +968,7 @@ extension Snapshot {
                 wire.cpu = row.cpuPercent
                 wire.memory = row.memoryBytes
                 wire.gpu = row.gpuPercent
+                wire.gpuTimeNanoseconds = row.gpuTimeNanoseconds
                 wire.energy = row.energyImpact
                 wire.diskRead = row.diskReadBytesPerSecond
                 wire.diskWrite = row.diskWriteBytesPerSecond
