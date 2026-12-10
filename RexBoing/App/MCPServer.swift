@@ -31,6 +31,9 @@ final class MCPServer {
     private var port: CFMessagePort?
     private var source: CFRunLoopSource?
     private var openAttempts = 0
+    /// Bumped by `close`, so a retry scheduled before agent access was
+    /// switched off and on again gives way to the new open's own retries.
+    private var openGeneration = 0
     private var cancellables = Set<AnyCancellable>()
 
     /// Every message the port has answered since launch, retries included:
@@ -87,10 +90,12 @@ final class MCPServer {
             // out. Keep trying for a while rather than serve nobody.
             openAttempts += 1
             guard openAttempts <= 40 else { return }
+            let generation = openGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 MainActor.assumeIsolated {
-                    guard Preferences.shared.mcpEnabled else { return }
-                    self?.open()
+                    guard let self, self.openGeneration == generation,
+                          Preferences.shared.mcpEnabled else { return }
+                    self.open()
                 }
             }
             return
@@ -107,6 +112,10 @@ final class MCPServer {
         if let port { CFMessagePortInvalidate(port) }
         source = nil
         port = nil
+        // Switching access back on starts a fresh round of attempts, even
+        // after an earlier round ran out.
+        openGeneration += 1
+        openAttempts = 0
         endLease()
     }
 
