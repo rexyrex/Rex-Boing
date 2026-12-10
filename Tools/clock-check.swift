@@ -119,6 +119,20 @@ struct ClockCheck {
               "a day later the slot belongs to the new minute and the old one is gone")
         check(minutes.coverage?.minutes == 4 && minutes.coverage?.oldest == minuteStart.addingTimeInterval(60),
               "coverage counts the minutes still held")
+        // A fast disk holding a steady rate: the minute's extremes are the
+        // readings themselves, so they can never land on the wrong side of
+        // its mean.
+        var steadyMinutes = MinuteHistory()
+        for second in 0..<60 {
+            var sample = Snapshot()
+            sample.timestamp = minuteStart.addingTimeInterval(Double(second))
+            sample.disk.readBytesPerSecond = 3_000_000_037.25
+            steadyMinutes.record(sample)
+        }
+        let steadyRead = steadyMinutes.buckets(.diskRead, from: minuteStart, through: minuteStart.addingTimeInterval(59)).first
+        check(steadyRead.map { $0.minimum <= $0.mean && $0.mean <= $0.maximum
+                  && $0.minimum == 3_000_000_037.25 && $0.maximum == 3_000_000_037.25 } == true,
+              "a minute's extremes are the exact readings and bracket its mean")
         var broken = Snapshot()
         broken.timestamp = tomorrow.timestamp.addingTimeInterval(10)
         broken.cpu.total = .nan

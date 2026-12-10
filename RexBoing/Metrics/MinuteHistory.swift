@@ -15,7 +15,7 @@ import Foundation
 /// on it, not its position, is what a query trusts. A slot still holding
 /// yesterday's minute fails the window test; a clock that steps back into a
 /// minute already recorded adds to it rather than corrupting a neighbour.
-/// Memory only, like everything else the app keeps: about 400 KB, never
+/// Memory only, like everything else the app keeps: under 600 KB, never
 /// written anywhere.
 ///
 /// A separate value from `MetricsHistory` on purpose: the cards hold copies of
@@ -35,11 +35,14 @@ public struct MinuteHistory: Sendable {
     /// Absolute minute since the epoch per slot; -1 while empty.
     private var stamps: [Int64]
     private var counts: [UInt16]
-    /// Sums in double precision, so a minute's mean is the exact mean of its
-    /// samples; extremes need no more than single precision.
+    /// Double precision throughout, so a minute's mean is the exact mean of
+    /// its samples and its extremes are readings it actually took. Single
+    /// precision saved 170 KB but kept a disk or network rate in the
+    /// gigabytes only to the nearest few hundred bytes, which put a steady
+    /// rate's maximum below its own mean.
     private var sums: [Double]
-    private var minima: [Float]
-    private var maxima: [Float]
+    private var minima: [Double]
+    private var maxima: [Double]
 
     public init() {
         let cells = Self.capacity * Self.seriesCount
@@ -98,8 +101,8 @@ public struct MinuteHistory: Sendable {
         if count == 0 {
             counts[cell] = 1
             sums[cell] = value
-            minima[cell] = Float(value)
-            maxima[cell] = Float(value)
+            minima[cell] = value
+            maxima[cell] = value
             return
         }
         // A minute holds 120 samples at the fastest refresh; only a clock
@@ -108,9 +111,8 @@ public struct MinuteHistory: Sendable {
         guard count < .max else { return }
         counts[cell] = count + 1
         sums[cell] += value
-        let narrow = Float(value)
-        if narrow < minima[cell] { minima[cell] = narrow }
-        if narrow > maxima[cell] { maxima[cell] = narrow }
+        if value < minima[cell] { minima[cell] = value }
+        if value > maxima[cell] { maxima[cell] = value }
     }
 
     /// The minutes of `series` that overlap `from...through`, oldest first.
@@ -129,7 +131,7 @@ public struct MinuteHistory: Sendable {
             Bucket(
                 start: Date(timeIntervalSince1970: Double(stamp) * Self.bucketWidth),
                 count: Int(counts[cell]), sum: sums[cell],
-                minimum: Double(minima[cell]), maximum: Double(maxima[cell]))
+                minimum: minima[cell], maximum: maxima[cell])
         }
     }
 
