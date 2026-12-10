@@ -469,6 +469,13 @@ final class MonitorWindowController: NSObject, NSWindowDelegate {
         hosting.sceneBridgingOptions = [.title, .toolbars]
         hosting.sizingOptions = [.minSize]
 
+        // Detached from the saved frame while the content goes in. Assigning
+        // a fresh controller shrinks the window to the empty hosting view —
+        // a point wide — and on a second opening the autosave name was still
+        // attached from the first, so it wrote that over the frame the user
+        // had left, the restore below read it back, and the window came back
+        // at its minimum size every time it was reopened.
+        window.setFrameAutosaveName("")
         window.contentViewController = hosting
         // Where it was last left — saved as it moves and again as it closes —
         // or, the first time, a default in the middle of the screen.
