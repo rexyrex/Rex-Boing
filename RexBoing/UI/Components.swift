@@ -539,9 +539,15 @@ public struct SegmentedBar: View {
                     Path(CGRect(origin: .zero, size: size)),
                     with: .color(Palette.trackBackground))
 
+                // The gaps come out of the bar's own width, so segments that
+                // add up to the total fill it exactly. Taken on top of it, they
+                // pushed the last segment past the end, where a Mac with its
+                // memory full of cache lost the tail of "Cached" to the clip.
+                let segments = visible
+                let usable = max(0, size.width - CGFloat(max(0, segments.count - 1)))
                 var x: CGFloat = 0
-                for segment in visible {
-                    let width = self.width(for: segment, in: size.width)
+                for segment in segments {
+                    let width = self.width(for: segment, in: usable)
                     context.fill(
                         Path(CGRect(x: x, y: 0, width: width, height: size.height)),
                         with: .color(segment.color))
