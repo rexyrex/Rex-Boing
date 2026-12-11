@@ -45,10 +45,28 @@ final class IOReportSampler {
 
     private let subscription: CFTypeRef
     private let subscribedChannels: CFMutableDictionary
-    /// Baseline for the DVFS residency deltas. Energy keeps its own running
+    /// Baseline for the GPU residency deltas. Energy keeps its own running
     /// totals in the meters below, because its window is not the sampling
     /// window — see `EnergyMeter`.
     private var previousSample: CFDictionary?
+
+    /// The CPU clusters' DVFS residency, subscribed on its own. Reading the
+    /// `CPU Stats` group costs the kernel the same however few of its
+    /// channels are asked for — about 10 ms of CPU per read on an M5 Ultra —
+    /// so where it is that dear it is read only while a clock is on screen
+    /// (`clocksOnEveryPass` false), rather than on every background power
+    /// pass for a history nobody may look at.
+    private var clockFeed: Feed?
+    private let clocksOnEveryPass: Bool
+    /// Which cluster each tier letter (`E`, `M`, `P`) feeds.
+    private let clusterRoles: [Character: Cluster]
+
+    /// The power-management processors' live CPU power histograms — read only
+    /// while the CPU's energy counters have no figure (see `HistogramPower`).
+    private var histogramFeed: Feed?
+    private var histogramPower = HistogramPower()
+    /// Each histogram's bin midpoints, by channel name: the bins never change.
+    private var histogramMidpoints: [String: [Double]] = [:]
 
     /// One meter per SoC block. Each turns the block's cumulative counter
     /// into watts over the span between two *publications* of it, which is
@@ -107,14 +125,14 @@ final class IOReportSampler {
             let simpleValue = symbol("IOReportSimpleGetIntegerValue", as: SimpleValueFn.self)
         else { return nil }
 
-        let efficiencyStates = Self.frequencyTable(key: "voltage-states1-sram")
-        let performanceStates = Self.frequencyTable(key: "voltage-states5-sram")
-        let gpuStates = Self.frequencyTable(key: "voltage-states9")
+        let tables = Self.frequencyTables()
+        let gpuStates = tables["voltage-states9"] ?? []
 
-        // Energy for the power readout; the two state groups for clock speeds.
+        // Energy for the power readout, the GPU's states for its clock. The
+        // CPU's states and the PMP histograms are subscribed separately below,
+        // because each is read on a schedule of its own.
         let requested: [(String, String?)] = [
             ("Energy Model", nil),
-            ("CPU Stats", "CPU Core Performance States"),
             ("GPU Stats", "GPU Performance States"),
         ]
 
@@ -126,19 +144,6 @@ final class IOReportSampler {
             if group == "Energy Model" {
                 Self.pruneEnergyChannels(channels, name: channelName)
             }
-            // A state group is only worth reading where it can become a clock.
-            // The CPU group is far from free: the kernel collects every core's
-            // residency for it, about 10 ms of CPU per read on an M5 Ultra,
-            // where the channels are named per die (`DIE_0_PCPU_CPU0`) and
-            // none of them maps onto a frequency table here — so every power
-            // sample, dashboard closed or not, paid that for a clock it could
-            // never show. Skipping the subscription changes no reading.
-            if group == "CPU Stats", !Self.yieldsClock(
-                channels, name: channelName,
-                efficiency: !efficiencyStates.isEmpty,
-                performance: !performanceStates.isEmpty) {
-                continue
-            }
             if group == "GPU Stats", gpuStates.isEmpty { continue }
             if let existing = merged {
                 mergeChannels(existing, channels, nil)
@@ -149,11 +154,83 @@ final class IOReportSampler {
 
         guard let desired = merged else { return nil }
 
-        var subscribed: Unmanaged<CFMutableDictionary>?
-        guard let subscription = createSubscription(nil, desired, &subscribed, 0, nil)?
+        func subscribe(_ channels: CFMutableDictionary) -> Feed? {
+            var subscribed: Unmanaged<CFMutableDictionary>?
+            guard let subscription = createSubscription(nil, channels, &subscribed, 0, nil)?
+                .takeRetainedValue(),
+                let subscribedChannels = subscribed?.takeRetainedValue()
+            else { return nil }
+            return Feed(subscription: subscription, channels: subscribedChannels)
+        }
+        func read(_ feed: Feed) -> CFDictionary? {
+            createSamples(feed.subscription, feed.channels, nil)?.takeRetainedValue()
+        }
+
+        guard let main = subscribe(desired) else { return nil }
+        let subscription = main.subscription
+        let subscribedChannels = main.channels
+
+        // The PMP histograms sit in every power-management processor's
+        // `Energy` subgroup — `PMP0` and `PMP1` on an M5 Ultra, one per die.
+        // A nil group finds them all in one pass of the registry.
+        var histogramFeed: Feed?
+        if let channels = copyChannels(nil, "Energy" as CFString, 0, 0, 0)?.takeRetainedValue(),
+           Self.keepHistogramChannels(channels, name: channelName, group: channelGroup),
+           var feed = subscribe(channels) {
+            feed.baseline = read(feed).map { ($0, ProcessInfo.processInfo.systemUptime) }
+            histogramFeed = feed
+        }
+
+        // A clock needs a frequency table for its cluster, and which table
+        // that is can only be told from the states a sample reports.
+        var clockFeed: Feed?
+        var clocksOnEveryPass = false
+        var clusterRoles: [Character: Cluster] = [:]
+        var efficiencyStates: [Double] = []
+        var performanceStates: [Double] = []
+        if let channels = copyChannels(
+            "CPU Stats" as CFString, "CPU Core Performance States" as CFString, 0, 0, 0)?
             .takeRetainedValue(),
-            let subscribedChannels = subscribed?.takeRetainedValue()
-        else { return nil }
+           let names = ((channels as NSDictionary)["IOReportChannels"] as? [CFDictionary])?
+            .map({ (channelName($0)?.takeUnretainedValue() as String?) ?? "" }),
+           case let roles = Self.clusterRoles(tiers: Set(names.compactMap(Self.clusterTier))),
+           !roles.isEmpty,
+           var feed = subscribe(channels),
+           read(feed) != nil {
+            // The first read primes the kernel's side; the second is timed.
+            let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            if let sample = read(feed) {
+                let cost = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) &- started) / 1e9
+                var stateCounts: [Cluster: Int] = [:]
+                iterate(sample) { channel in
+                    let name = (channelName(channel)?.takeUnretainedValue() as String?) ?? ""
+                    guard let role = Self.clusterTier(ofChannel: name).flatMap({ roles[$0] })
+                    else { return 0 }
+                    let count = min(Int(stateCount(channel)), 256)
+                    let active = (0..<max(count, 0)).filter { index in
+                        let state = (stateName(channel, Int32(index))?.takeUnretainedValue()
+                            as String?) ?? ""
+                        return !Self.isIdleState(state)
+                    }.count
+                    stateCounts[role] = max(stateCounts[role] ?? 0, active)
+                    return 0
+                }
+                // The long-standing keys where a chip has them; otherwise the
+                // one CPU table as long as the cluster's list of states.
+                efficiencyStates = tables["voltage-states1-sram"]
+                    ?? stateCounts[.efficiency].flatMap { Self.table(forStateCount: $0, in: tables) }
+                    ?? []
+                performanceStates = tables["voltage-states5-sram"]
+                    ?? stateCounts[.performance].flatMap { Self.table(forStateCount: $0, in: tables) }
+                    ?? []
+                if !efficiencyStates.isEmpty || !performanceStates.isEmpty {
+                    feed.baseline = (sample, ProcessInfo.processInfo.systemUptime)
+                    clockFeed = feed
+                    clocksOnEveryPass = cost < Self.cheapClockRead
+                    clusterRoles = roles
+                }
+            }
+        }
 
         self.copyChannels = copyChannels
         self.mergeChannels = mergeChannels
@@ -170,6 +247,10 @@ final class IOReportSampler {
         self.simpleValue = simpleValue
         self.subscription = subscription
         self.subscribedChannels = subscribedChannels
+        self.histogramFeed = histogramFeed
+        self.clockFeed = clockFeed
+        self.clocksOnEveryPass = clocksOnEveryPass
+        self.clusterRoles = clusterRoles
 
         self.efficiencyStates = efficiencyStates
         self.performanceStates = performanceStates
@@ -178,8 +259,45 @@ final class IOReportSampler {
         // Prime both baselines so the first real sample is meaningful.
         if let first = createSamples(subscription, subscribedChannels, nil)?.takeRetainedValue() {
             previousSample = first
-            observeEnergy(in: first)
+            observeEnergy(in: first, at: ProcessInfo.processInfo.systemUptime, rebase: false)
         }
+    }
+
+    /// A `CPU Stats` read costing less CPU than this is cheap enough to take on
+    /// every power pass, as it always was on the chips before the M5 Ultra.
+    private static let cheapClockRead: TimeInterval = 0.002
+
+    /// A subscription read on a schedule of its own, with the sample its next
+    /// delta is taken against.
+    private struct Feed {
+        let subscription: CFTypeRef
+        let channels: CFMutableDictionary
+        var baseline: (sample: CFDictionary, time: TimeInterval)?
+    }
+
+    /// Reads a feed and returns what changed since its baseline, which this
+    /// read then replaces. Nothing where there is no baseline, or where it is
+    /// so old the delta would describe minutes ago rather than now — as after
+    /// a dashboard reopens on a feed that is read only while it is open.
+    private func advance(
+        _ feed: inout Feed, maximumAge: TimeInterval
+    ) -> (delta: CFDictionary, span: TimeInterval)? {
+        guard let current = createSamples(feed.subscription, feed.channels, nil)?
+            .takeRetainedValue()
+        else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        defer { feed.baseline = (current, now) }
+        guard let base = feed.baseline,
+              case let span = now - base.time, span > 0, span <= maximumAge,
+              let delta = createSamplesDelta(base.sample, current, nil)?.takeRetainedValue()
+        else { return nil }
+        return (delta, span)
+    }
+
+    /// How old a feed's baseline may be for its delta to stand for the pass
+    /// that reads it.
+    private static func maximumFeedAge(interval: TimeInterval) -> TimeInterval {
+        max(3 * interval, 6)
     }
 
     // MARK: - Sampling
@@ -191,7 +309,9 @@ final class IOReportSampler {
         needsRebaseline = true
     }
 
-    func sample(interval: TimeInterval) -> Reading {
+    /// One power pass. `clocks` says whether a CPU clock is on screen; where
+    /// reading the clusters' states is dear, it is the only time they are read.
+    func sample(interval: TimeInterval, clocks wantsClocks: Bool = true) -> Reading {
         var reading = Reading()
 
         guard interval > 0,
@@ -202,8 +322,19 @@ final class IOReportSampler {
         let previous = previousSample
         previousSample = current
 
-        observeEnergy(in: current)
-        reading.power.cpuWatts = cpuMeter.watts
+        let rebase = needsRebaseline
+        needsRebaseline = false
+        if rebase {
+            histogramFeed?.baseline = nil
+            clockFeed?.baseline = nil
+        }
+        let maximumAge = Self.maximumFeedAge(interval: interval)
+
+        observeEnergy(in: current, at: ProcessInfo.processInfo.systemUptime, rebase: rebase)
+        // The SoC's own energy counter is exact over the span it covers, so it
+        // leads wherever it publishes; the PMP histograms are read only while
+        // it does not — on macOS 27 that can be for hours at a time.
+        reading.power.cpuWatts = cpuMeter.watts ?? histogramCPUWatts(maximumAge: maximumAge)
         reading.power.gpuWatts = gpuMeter.watts
         // An idle Neural Engine is power-gated and genuinely reads zero; a
         // "0.00 W" tile for a block nothing is using is noise, not news.
@@ -212,50 +343,96 @@ final class IOReportSampler {
         // not a smaller package — it is a different number wearing the
         // label. Where the CPU's counters are not publishing (see
         // `EnergyMeter`), the GPU alone used to be reported as the SoC.
-        if let cpu = cpuMeter.watts {
+        if let cpu = reading.power.cpuWatts {
             reading.power.packageWatts = cpu + (gpuMeter.watts ?? 0)
                 + (aneMeter.watts ?? 0) + (dramMeter.watts ?? 0)
+        }
+
+        if wantsClocks || clocksOnEveryPass {
+            readClocks(into: &reading, maximumAge: maximumAge)
         }
 
         guard let previous,
               let delta = createSamplesDelta(previous, current, nil)?.takeRetainedValue()
         else { return reading }
 
-        var efficiencyAccumulator = ResidencyAccumulator(states: efficiencyStates)
-        var performanceAccumulator = ResidencyAccumulator(states: performanceStates)
         var gpuAccumulator = ResidencyAccumulator(states: gpuStates)
-
         iterate(delta) { [self] channel in
-            let group = (channelGroup(channel)?.takeUnretainedValue() as String?) ?? ""
-            switch group {
-            case "CPU Stats":
-                let subgroup = (channelSubGroup(channel)?.takeUnretainedValue() as String?) ?? ""
-                guard subgroup == "CPU Core Performance States" else { break }
-                let name = (channelName(channel)?.takeUnretainedValue() as String?) ?? ""
-                switch Self.cluster(ofChannel: name) {
-                case .efficiency?: accumulate(channel, into: &efficiencyAccumulator)
-                case .performance?: accumulate(channel, into: &performanceAccumulator)
-                case nil: break
-                }
-
-            case "GPU Stats":
-                // This group also carries temperature and power-zone channels
-                // whose state layout is unrelated to the DVFS table.
-                let subgroup = (channelSubGroup(channel)?.takeUnretainedValue() as String?) ?? ""
-                guard subgroup == "GPU Performance States" else { break }
-                accumulate(channel, into: &gpuAccumulator)
-
-            default:
-                break
-            }
+            // This group also carries temperature and power-zone channels
+            // whose state layout is unrelated to the DVFS table.
+            guard (channelGroup(channel)?.takeUnretainedValue() as String?) == "GPU Stats",
+                  (channelSubGroup(channel)?.takeUnretainedValue() as String?)
+                    == "GPU Performance States"
+            else { return 0 }
+            accumulate(channel, into: &gpuAccumulator)
             return 0
         }
-
-        reading.efficiencyClockMHz = efficiencyAccumulator.averageMHz
-        reading.performanceClockMHz = performanceAccumulator.averageMHz
         reading.gpuClockMHz = gpuAccumulator.averageMHz
 
         return reading
+    }
+
+    /// Each CPU cluster's clock while running, from the residency its cores
+    /// reported since the clock feed was last read.
+    private func readClocks(into reading: inout Reading, maximumAge: TimeInterval) {
+        guard var feed = clockFeed else { return }
+        defer { clockFeed = feed }
+        guard let (delta, _) = advance(&feed, maximumAge: maximumAge) else { return }
+
+        var efficiencyAccumulator = ResidencyAccumulator(states: efficiencyStates)
+        var performanceAccumulator = ResidencyAccumulator(states: performanceStates)
+        iterate(delta) { [self] channel in
+            let name = (channelName(channel)?.takeUnretainedValue() as String?) ?? ""
+            switch Self.clusterTier(ofChannel: name).flatMap({ clusterRoles[$0] }) {
+            case .efficiency?: accumulate(channel, into: &efficiencyAccumulator)
+            case .performance?: accumulate(channel, into: &performanceAccumulator)
+            case nil: break
+            }
+            return 0
+        }
+        reading.efficiencyClockMHz = efficiencyAccumulator.averageMHz
+        reading.performanceClockMHz = performanceAccumulator.averageMHz
+    }
+
+    /// CPU power from the PMP histograms since they were last read, or `nil`
+    /// where they are missing, unreadable or not yet trusted.
+    private func histogramCPUWatts(maximumAge: TimeInterval) -> Double? {
+        guard var feed = histogramFeed else { return nil }
+        defer { histogramFeed = feed }
+        guard let (delta, span) = advance(&feed, maximumAge: maximumAge) else { return nil }
+
+        var channels: [HistogramPower.Channel] = []
+        var readable = true
+        iterate(delta) { [self] channel in
+            let name = (channelName(channel)?.takeUnretainedValue() as String?) ?? ""
+            guard let midpoints = midpoints(of: channel, named: name) else {
+                readable = false
+                return 0
+            }
+            var bins = HistogramPower.Channel()
+            for (index, midpoint) in midpoints.enumerated() {
+                let count = Double(max(0, stateResidency(channel, Int32(index))))
+                bins.samples += count
+                bins.wattSamples += count * midpoint
+            }
+            channels.append(bins)
+            return 0
+        }
+        // A sum missing one cluster is not a smaller CPU; it is no CPU figure.
+        guard readable else { return nil }
+        return histogramPower.watts(channels, span: span)
+    }
+
+    private func midpoints(of channel: CFDictionary, named name: String) -> [Double]? {
+        if let known = histogramMidpoints[name] { return known }
+        let count = Int(stateCount(channel))
+        guard count > 0, count <= 256 else { return nil }
+        let names = (0..<count).map {
+            (stateName(channel, Int32($0))?.takeUnretainedValue() as String?) ?? ""
+        }
+        guard let midpoints = HistogramPower.midpoints(stateNames: names) else { return nil }
+        histogramMidpoints[name] = midpoints
+        return midpoints
     }
 
     /// Reads every energy counter's running total and publication stamp out
@@ -264,8 +441,7 @@ final class IOReportSampler {
     /// Totals, not the delta dictionary: a meter's window runs from one
     /// publication of its block to the next, which on current systems spans
     /// several samples, so it has to hold its own baseline.
-    private func observeEnergy(in sample: CFDictionary) {
-        let now = ProcessInfo.processInfo.systemUptime
+    private func observeEnergy(in sample: CFDictionary, at now: TimeInterval, rebase: Bool) {
         var totals = EnergyTotals()
         iterate(sample) { [self] channel in
             guard (channelGroup(channel)?.takeUnretainedValue() as String?) == "Energy Model"
@@ -283,8 +459,6 @@ final class IOReportSampler {
             return 0
         }
 
-        let rebase = needsRebaseline
-        needsRebaseline = false
         for (meter, observed) in [
             (\IOReportSampler.cpuMeter, totals.cpu),
             (\IOReportSampler.gpuMeter, totals.gpu),
@@ -348,7 +522,7 @@ final class IOReportSampler {
     /// on an M1 Pro, and 2.1× for the GPU. Only the whole-unit roll-up is
     /// counted, with the cluster level kept as a fallback for chips that do not
     /// publish one.
-    private enum ChannelKind {
+    enum ChannelKind {
         case cpuUnit, cpuCluster
         case gpuUnit, gpuRail
         case aneUnit, aneRail
@@ -413,7 +587,48 @@ final class IOReportSampler {
         dictionary["IOReportChannels"] = kept
     }
 
-    private static func channelKind(of name: String) -> ChannelKind {
+    /// Cuts a list of `Energy` subgroup channels down to the PMP histograms of
+    /// CPU clusters — `MACC0`, `PACC1 SRAM`, … (`ACC` is a CPU cluster in
+    /// Apple's naming, its first letter the tier) — leaving out the GPU's
+    /// `AGX` ones, whose energy has its own live counter. `false` where none
+    /// is left.
+    private static func keepHistogramChannels(
+        _ channels: CFMutableDictionary, name: ChannelStringFn, group: ChannelStringFn
+    ) -> Bool {
+        let dictionary = channels as NSMutableDictionary
+        guard let all = dictionary["IOReportChannels"] as? [CFDictionary] else { return false }
+        let kept = NSMutableArray()
+        for channel in all {
+            guard ((group(channel)?.takeUnretainedValue() as String?) ?? "").hasPrefix("PMP"),
+                  isCPUHistogram((name(channel)?.takeUnretainedValue() as String?) ?? "")
+            else { continue }
+            kept.add(channel)
+        }
+        guard kept.count > 0 else { return false }
+        dictionary["IOReportChannels"] = kept
+        return true
+    }
+
+    /// `EACC`, `MACC0`, `PACC1 SRAM`: a tier letter, `ACC`, an optional
+    /// index, and optionally the cluster's SRAM rail.
+    static func isCPUHistogram(_ name: String) -> Bool {
+        var base = Substring(name.uppercased())
+        if base.hasSuffix(" SRAM") { base = base.dropLast(5) }
+        guard let tier = base.first, "EMP".contains(tier),
+              base.dropFirst().hasPrefix("ACC")
+        else { return false }
+        return base.dropFirst(4).allSatisfy(\.isNumber)
+    }
+
+    /// Multi-die chips publish each die's tree under a `DIE_<n>_` prefix
+    /// (`DIE_0_CPU Energy`), with per-die rails such as `ANE0_1` beside it,
+    /// and none of those is counted: on an M5 Ultra every one of them sits
+    /// behind the same kernel collection as the `CPU Stats` group — about
+    /// 10 ms of CPU per read, against 0.2 ms for `GPU Energy` alone — and on
+    /// macOS 27 they publish hours apart, so no span they give is one
+    /// `EnergyMeter` would publish. The CPU's figure there comes from the PMP
+    /// histograms instead (`HistogramPower`).
+    static func channelKind(of name: String) -> ChannelKind {
         let upper = name.uppercased()
 
         // Apple's whole-unit roll-ups are the ones suffixed " Energy".
@@ -437,8 +652,8 @@ final class IOReportSampler {
     }
 
     /// `GPU0`, `ANE0`, `DRAM0` — a block name followed only by its instance
-    /// index, or by nothing at all. Deliberately strict, so `GPU SRAM0` and
-    /// `PCPUDTL0e` do not match.
+    /// index, or by nothing at all. Deliberately strict, so `GPU SRAM0`,
+    /// `PCPUDTL0e` and the per-die `ANE0_1` do not match.
     private static func railKind(_ upper: String) -> ChannelKind? {
         for (prefix, kind) in [
             ("GPU", ChannelKind.gpuRail), ("ANE", .aneRail), ("DRAM", .dramRail),
@@ -450,36 +665,66 @@ final class IOReportSampler {
         return nil
     }
 
-    // MARK: - Residency
-
-    private enum Cluster { case efficiency, performance }
-
-    /// Which cluster's clock a CPU performance-state channel feeds. Channel
-    /// names are cluster-scoped: `ECPU`, `PCPU`, `ECPU0`, …
-    private static func cluster(ofChannel name: String) -> Cluster? {
-        let upper = name.uppercased()
-        if upper.hasPrefix("E") { return .efficiency }
-        if upper.hasPrefix("P") { return .performance }
-        return nil
+    /// `DIE_1_PCPU` → `PCPU`; a name without a die prefix is returned whole.
+    static func withoutDiePrefix(_ upper: String) -> Substring {
+        guard upper.hasPrefix("DIE_") else { return Substring(upper) }
+        let rest = upper.dropFirst(4)
+        let digits = rest.prefix(while: \.isNumber)
+        guard !digits.isEmpty, rest.dropFirst(digits.count).first == "_" else {
+            return Substring(upper)
+        }
+        return rest.dropFirst(digits.count + 1)
     }
 
-    /// Whether any channel in the CPU state group would be read into a clock
-    /// this machine has a frequency table for. A list that cannot be read is
-    /// given the benefit of the doubt, as `pruneEnergyChannels` does.
-    private static func yieldsClock(
-        _ channels: CFMutableDictionary, name: ChannelStringFn,
-        efficiency: Bool, performance: Bool
-    ) -> Bool {
-        guard efficiency || performance else { return false }
-        guard let all = (channels as NSDictionary)["IOReportChannels"] as? [CFDictionary]
-        else { return true }
-        return all.contains { channel in
-            switch cluster(ofChannel: (name(channel)?.takeUnretainedValue() as String?) ?? "") {
-            case .efficiency?: return efficiency
-            case .performance?: return performance
-            case nil: return false
-            }
+    // MARK: - Residency
+
+    enum Cluster { case efficiency, performance }
+
+    /// The tier a CPU performance-state channel belongs to — `E`, `M` or `P`,
+    /// its leading letter once any die prefix is set aside: `ECPU0` and
+    /// `PCPU` through M4, `DIE_0_MCPU0_CPU3` on an M5 Ultra.
+    static func clusterTier(ofChannel name: String) -> Character? {
+        guard let first = withoutDiePrefix(name.uppercased()).first,
+              "EMP".contains(first)
+        else { return nil }
+        return first
+    }
+
+    /// Which cluster each tier present feeds: of several, the lowest is the
+    /// efficiency cluster and the highest the performance cluster — `E` and
+    /// `P` through M4, `M` and `P` on the M5 Ultra — the same rule `Sysctl`
+    /// applies to core kinds. A lone `E` or `P` keeps its own meaning.
+    static func clusterRoles(tiers: Set<Character>) -> [Character: Cluster] {
+        let present = "EMP".filter(tiers.contains)
+        guard let lowest = present.first, let highest = present.last else { return [:] }
+        if lowest != highest { return [lowest: .efficiency, highest: .performance] }
+        switch lowest {
+        case "E": return ["E": .efficiency]
+        case "P": return ["P": .performance]
+        default: return [:]
         }
+    }
+
+    /// Bucket names that are not a DVFS state: the idle and power-down
+    /// entries the residency arrays lead with.
+    static func isIdleState(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        return upper.contains("IDLE") || upper.contains("OFF") || upper.contains("DOWN")
+    }
+
+    /// The DVFS table for a cluster reporting `stateCount` running states, on
+    /// a chip without the long-standing key for it: the one CPU table (an
+    /// `-sram` table reaching past 2 GHz, which no GPU table does) with
+    /// exactly that many entries. Where several have that length they must
+    /// agree — this M5 Ultra publishes the same one twice — or none is used.
+    static func table(forStateCount stateCount: Int, in tables: [String: [Double]]) -> [Double]? {
+        guard stateCount > 0 else { return nil }
+        let candidates = tables.filter { key, table in
+            key.hasSuffix("-sram") && table.count == stateCount
+                && (table.last ?? 0) >= 2_000 && zip(table, table.dropFirst()).allSatisfy { $0 < $1 }
+        }.map(\.value)
+        guard let first = candidates.first, candidates.allSatisfy({ $0 == first }) else { return nil }
+        return first
     }
 
     /// Weighted mean of the DVFS frequency table over the interval, ignoring
@@ -513,10 +758,7 @@ final class IOReportSampler {
         var ordinal = 0
         for index in 0..<count {
             let name = (stateName(channel, Int32(index))?.takeUnretainedValue() as String?) ?? ""
-            let upper = name.uppercased()
-            if upper.contains("IDLE") || upper.contains("OFF") || upper.contains("DOWN") {
-                continue
-            }
+            if Self.isIdleState(name) { continue }
             defer { ordinal += 1 }
             guard ordinal < accumulator.states.count else { break }
 
@@ -540,28 +782,35 @@ final class IOReportSampler {
         }
     }
 
-    /// Reads a DVFS table out of the power-manager node in the device tree.
-    /// Entries are `(frequency, voltage)` pairs of 32-bit words.
-    private static func frequencyTable(key: String) -> [Double] {
+    /// Every DVFS table in the power-manager node of the device tree, in MHz,
+    /// by key (`voltage-states5-sram`, …). Entries are `(frequency, voltage)`
+    /// pairs of 32-bit words; zero frequencies are left out, and so are
+    /// tables with nothing else in them.
+    private static func frequencyTables() -> [String: [Double]] {
         let entry = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/arm-io/pmgr")
-        guard entry != 0 else { return [] }
+        guard entry != 0 else { return [:] }
         defer { IOObjectRelease(entry) }
 
-        guard let data = IORegistryEntryCreateCFProperty(
-            entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Data,
-            data.count >= 8
-        else { return [] }
+        var properties: Unmanaged<CFMutableDictionary>?
+        guard IORegistryEntryCreateCFProperties(
+            entry, &properties, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+            let all = properties?.takeRetainedValue() as? [String: Any]
+        else { return [:] }
 
-        var frequencies: [Double] = []
-        data.withUnsafeBytes { buffer in
-            let pairCount = buffer.count / 8
-            for index in 0..<pairCount {
-                let raw = buffer.loadUnaligned(fromByteOffset: index * 8, as: UInt32.self)
-                guard raw > 0 else { continue }
-                frequencies.append(normalizeToMHz(Double(raw)))
+        var tables: [String: [Double]] = [:]
+        for (key, value) in all where key.hasPrefix("voltage-states") {
+            guard let data = value as? Data, data.count >= 8 else { continue }
+            var frequencies: [Double] = []
+            data.withUnsafeBytes { buffer in
+                for index in 0..<(buffer.count / 8) {
+                    let raw = buffer.loadUnaligned(fromByteOffset: index * 8, as: UInt32.self)
+                    guard raw > 0 else { continue }
+                    frequencies.append(normalizeToMHz(Double(raw)))
+                }
             }
+            if !frequencies.isEmpty { tables[key] = frequencies }
         }
-        return frequencies
+        return tables
     }
 
     /// Tables are published in Hz on some chips and kHz on others.
@@ -706,5 +955,74 @@ struct EnergyMeter {
 
     private mutating func expireIfStale(at now: TimeInterval) {
         if let held, now - held.observedAt > Self.holdLimit { self.held = nil }
+    }
+}
+
+// MARK: - PMP power histograms
+
+/// CPU watts from the power-management processors' live power histograms.
+///
+/// On macOS 27 the CPU's energy counters can go hours between publications —
+/// on an M5 Ultra they were not seen to move once in seven minutes of
+/// watching — so `EnergyMeter` has nothing to give. Each power-management
+/// processor (one per die) also keeps a histogram per CPU cluster and per
+/// cluster SRAM rail, in the `Energy` subgroup of its `PMP<n>` group: it
+/// samples the cluster's power at a fixed rate and counts each sample into a
+/// bin. A bin is named for its upper edge (`2W`, `4W`, …, or `0.250W` for
+/// the finer SRAM rails) and the first starts at zero.
+///
+/// Two things were measured on the M5 Ultra before trusting it:
+/// - It samples 4,394.5 times a second (72 MHz / 16,384) while a block is
+///   powered, and not at all while the block is gated. So the mean of the
+///   samples is the power *while on*; the power over the span is their sum
+///   divided by the samples a fully powered block would have taken.
+/// - Read that way with bin midpoints, the GPU's histogram matched the GPU's
+///   own live energy counter within 1–2% from under 1 W to 65 W, and the
+///   CPU clusters matched the kernel's per-process energy accounting within
+///   the share it cannot see (other users' processes).
+///
+/// The rate is not published anywhere, so it is not taken on trust: no figure
+/// is given until some block has been seen sampling at it for a whole span.
+/// A chip whose histograms count at another rate never confirms it, and
+/// shows no CPU power rather than a wrong one.
+struct HistogramPower {
+    struct Channel {
+        var samples: Double = 0
+        /// Each sample's bin midpoint, summed: watt-samples.
+        var wattSamples: Double = 0
+    }
+
+    static let samplesPerSecond = 72_000_000.0 / 16_384
+    static let rateTolerance = 0.03
+
+    private(set) var rateConfirmed = false
+
+    /// The CPU's power over `span` seconds, from every cluster histogram's
+    /// counts over that span.
+    mutating func watts(_ channels: [Channel], span: TimeInterval) -> Double? {
+        guard span >= 0.2, !channels.isEmpty else { return nil }
+        let expected = Self.samplesPerSecond * span
+        let fullest = (channels.map(\.samples).max() ?? 0) / expected
+        if abs(fullest - 1) <= Self.rateTolerance { rateConfirmed = true }
+        // More samples than the rate allows: the span was mismeasured, or this
+        // is not the rate. Either way the figure would be inflated.
+        guard rateConfirmed, fullest <= 1 + 3 * Self.rateTolerance else { return nil }
+        return channels.reduce(0) { $0 + $1.wattSamples } / expected
+    }
+
+    /// Each bin's midpoint, from the histogram's state names. `nil` unless
+    /// every name is a wattage and the edges rise.
+    static func midpoints(stateNames: [String]) -> [Double]? {
+        var lower = 0.0
+        var midpoints: [Double] = []
+        for name in stateNames {
+            let label = name.trimmingCharacters(in: .whitespaces)
+            guard label.hasSuffix("W"), let upper = Double(label.dropLast()),
+                  upper.isFinite, upper > lower
+            else { return nil }
+            midpoints.append((lower + upper) / 2)
+            lower = upper
+        }
+        return midpoints.isEmpty ? nil : midpoints
     }
 }

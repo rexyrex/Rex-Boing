@@ -362,7 +362,7 @@ Everything runs unprivileged. No helper tool, no `sudo`, no `powermetrics`.
 | Memory, swap | `host_statistics64`, `vm.swapusage`, `kern.memorystatus_vm_pressure_level` |
 | GPU utilisation, VRAM | `IOAccelerator` → `PerformanceStatistics` in the IORegistry |
 | Temperatures, fans | AppleSMC user client (`Tp**` CPU, `Tg**` GPU, `Te**` E-cluster, `Tm**` memory) |
-| Per-component power, CPU/GPU clocks | `IOReport` energy counters and DVFS state residency |
+| Per-component power, CPU/GPU clocks | `IOReport` energy counters, the power-management processors' power histograms, and DVFS state residency |
 | Whole-machine power | AppleSMC system rails — `PSTR` total (the `PD0R` input rail on a desktop that leaves `PSTR` at 0), `PDTR` DC-in |
 | Per-process CPU / memory / energy / disk I/O / wakeups | `libproc` — `proc_pidinfo`, `proc_pid_rusage` |
 | Per-process GPU | `IOUserClientCreator` + `AppUsage.accumulatedGPUTime` per accelerator client |
@@ -431,6 +431,31 @@ than as a number from the past; and the SoC total is only shown when the CPU —
 its largest term — is actually reporting. `Tools/power-check.swift` drives the
 meter through every-read, batched, frozen, stale, reset and rebaselined
 counters.
+
+### Where the counters stay silent
+
+On an M5 Ultra under macOS 27 the CPU's energy counters were not seen to
+publish once in seven minutes of watching, so the meter above has nothing to
+give. Each die's power-management processor keeps another record in IOReport:
+a histogram per CPU cluster (and per cluster SRAM rail) of its power, sampled
+4,394.5 times a second (72 MHz / 16,384) and counted into 2 W bins named for
+their upper edge. It only samples while the cluster is powered, so the CPU's
+power over a span is every sample's bin midpoint, summed, divided by the
+samples a fully powered cluster would have taken in that span. Read that way,
+the GPU's histogram matched the GPU's own live counter within 1–2% from under
+1 W to 65 W, and the CPU's matched the kernel's per-process energy accounting
+less the processes it cannot see. That rate is published nowhere, so it is
+checked rather than trusted: no figure appears until a cluster has been seen
+sampling at it for a whole span, and a chip counting at some other rate shows
+no CPU power instead of a wrong one.
+
+The same chip names its clock channels per die (`DIE_0_PCPU_CPU0`) and calls
+its two tiers `M` and `P`, and its `M` clusters' frequency table is not under
+the key every earlier chip used; the table is chosen by matching the number
+of states the cluster reports. Reading those states costs the kernel about
+10 ms of CPU each time there, however few channels are asked for, so on such
+a chip they are read only while a clock is on screen. The per-die energy
+counters cost the same 10 ms, and are not read at all.
 
 ## Cost
 

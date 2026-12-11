@@ -179,7 +179,116 @@ enum PowerCheck {
         let mixed = EnergyMeter.Reading(joules: 1, stamp: 3) + EnergyMeter.Reading(joules: 2, stamp: nil)
         check(mixed.stamp == nil, "an unstamped channel makes the sum unstamped")
 
+        histogramChecks()
+        namingChecks()
+
         print(failures == 0 ? "\nPASS" : "\n\(failures) FAILED")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    /// The PMP histograms: bins read at their midpoints, gated time counted
+    /// as zero, and no figure until the sample rate has been seen.
+    static func histogramChecks() {
+        let rate = HistogramPower.samplesPerSecond
+        check(abs(rate - 4_394.53) < 0.01, "the PMP samples at 72 MHz / 16,384")
+
+        let cluster = HistogramPower.midpoints(stateNames: ["   2W", "   4W", "   6W"])
+        check(cluster == [1, 3, 5], "2 W bins named for their upper edge read at their midpoints")
+        let sram = HistogramPower.midpoints(stateNames: [" 0.250W", " 0.500W"])
+        check(sram == [0.125, 0.375], "the SRAM rails' quarter-watt bins parse")
+        check(HistogramPower.midpoints(stateNames: ["2W", "IDLE"]) == nil,
+              "a histogram with a name that is not a wattage is not read")
+        check(HistogramPower.midpoints(stateNames: ["4W", "2W"]) == nil,
+              "a histogram whose edges do not rise is not read")
+
+        // One second: one cluster powered throughout at 13 W (the 12–14 W
+        // bin), another powered a quarter of the time at 3 W.
+        let full = HistogramPower.Channel(samples: rate, wattSamples: rate * 13)
+        let gated = HistogramPower.Channel(samples: rate / 4, wattSamples: rate / 4 * 3)
+
+        var unconfirmed = HistogramPower()
+        let idleOnly = unconfirmed.watts([gated], span: 1)
+        check(idleOnly == nil && !unconfirmed.rateConfirmed,
+              "no figure before any block has been seen sampling at the full rate")
+
+        var power = HistogramPower()
+        check(close(power.watts([full, gated], span: 1), 13.75, within: 1e-9),
+              "gated time counts as zero watts, not as more of the powered mean")
+        check(power.rateConfirmed, "a fully powered block confirms the rate")
+        check(close(power.watts([gated], span: 1), 0.75, within: 1e-9),
+              "once confirmed, a mostly idle CPU still reads")
+        check(close(power.watts([gated, gated], span: 2), 0.75, within: 1e-9),
+              "a longer span divides by the samples it could have held")
+
+        var wrongRate = HistogramPower()
+        let doubled = HistogramPower.Channel(samples: rate * 2, wattSamples: rate * 2 * 13)
+        check(wrongRate.watts([doubled], span: 1) == nil && !wrongRate.rateConfirmed,
+              "histograms counting at another rate never give a figure")
+        let halved = HistogramPower.Channel(samples: rate / 2, wattSamples: rate / 2 * 13)
+        for _ in 0..<10 { _ = wrongRate.watts([halved], span: 1) }
+        check(!wrongRate.rateConfirmed, "a block that is never fully powered confirms nothing")
+        check(power.watts([doubled], span: 1) == nil,
+              "more samples than the rate allows is a mismeasured span, not more power")
+        check(power.watts([full], span: 0.05) == nil, "a sliver of a span is not divided")
+    }
+
+    /// Channel names: the M5 Ultra's per-die prefixes and suffixes, and the
+    /// older names that must keep their meaning.
+    static func namingChecks() {
+        typealias S = IOReportSampler
+        check(S.withoutDiePrefix("DIE_1_CPU ENERGY") == "CPU ENERGY"
+                && S.withoutDiePrefix("DIE_12_PCPU") == "PCPU"
+                && S.withoutDiePrefix("DIE_X_PCPU") == "DIE_X_PCPU"
+                && S.withoutDiePrefix("PCPU") == "PCPU",
+              "a die prefix is set aside; anything else is left whole")
+
+        // Every per-die mJ channel costs ~10 ms a read on an M5 Ultra and
+        // publishes hours apart there: none may be subscribed.
+        check(["DIE_0_CPU Energy", "DIE_1_CPU Energy", "DIE_0_MCPU0", "DIE_0_PCPU",
+               "ANE0_1", "DRAM0_0", "GPU0_0", "DIE_0_MCPU0_3"].allSatisfy {
+                S.channelKind(of: $0) == .ignored },
+              "the per-die energy tree is left unsubscribed")
+        check(S.channelKind(of: "CPU Energy") == .cpuUnit && S.channelKind(of: "GPU Energy") == .gpuUnit
+                && S.channelKind(of: "DRAM0") == .dramRail && S.channelKind(of: "ANE") == .aneRail,
+              "single-die roll-ups and rails are still counted")
+        check(S.channelKind(of: "GPU SRAM0") == .ignored && S.channelKind(of: "PCPUDTL0e") == .ignored,
+              "SRAM and DVFS-state channels are not counted again")
+        check(S.channelKind(of: "PACC0_CPU") == .cpuCluster && S.channelKind(of: "EACC_CPU3") == .ignored,
+              "the older cluster and core names keep their meaning")
+
+        check(S.clusterTier(ofChannel: "DIE_0_MCPU0_CPU3") == "M"
+                && S.clusterTier(ofChannel: "DIE_1_PCPU_CPU0") == "P"
+                && S.clusterTier(ofChannel: "ECPU0") == "E"
+                && S.clusterTier(ofChannel: "CPU0") == nil,
+              "each core channel's tier is read past any die prefix")
+        check(S.clusterRoles(tiers: ["M", "P"]) == ["M": .efficiency, "P": .performance]
+                && S.clusterRoles(tiers: ["E", "P"]) == ["E": .efficiency, "P": .performance]
+                && S.clusterRoles(tiers: ["P"]) == ["P": .performance]
+                && S.clusterRoles(tiers: ["M"]).isEmpty,
+              "the lower tier present is the E clock and the higher the P clock")
+
+        check(S.isCPUHistogram("MACC0") && S.isCPUHistogram("PACC1 SRAM") && S.isCPUHistogram("EACC")
+                && !S.isCPUHistogram("AGX") && !S.isCPUHistogram("AGX AFR")
+                && !S.isCPUHistogram("MACC0X"),
+              "the CPU clusters' histograms are read, the GPU's are not")
+
+        // This M5 Ultra: the M clusters report 15 running states and have no
+        // long-standing key; two identical 15-entry CPU tables, and GPU tables
+        // that never pass 2 GHz.
+        let mTable = [1344.0, 1644, 1992, 2304, 2652, 2964, 3240, 3504, 3696, 3876, 4044, 4176, 4284, 4308, 4380]
+        let pTable = Array(stride(from: 1308.0, through: 4608, by: 3300.0 / 19))
+        let gpu = [338.0, 486, 636, 796, 888, 988, 1084, 1182, 1278, 1374, 1470, 1578, 1620]
+        let tables = [
+            "voltage-states22-sram": mTable, "voltage-states23-sram": mTable,
+            "voltage-states5-sram": pTable, "voltage-states9-sram": gpu,
+            "voltage-states22": Array(mTable.reversed()),
+        ]
+        check(S.table(forStateCount: 15, in: tables) == mTable,
+              "a cluster's table is the CPU table as long as its list of states")
+        check(S.table(forStateCount: 13, in: tables) == nil, "a GPU table is never a CPU clock")
+        check(S.table(forStateCount: 15, in: tables.merging(
+                ["voltage-states24-sram": mTable.map { $0 + 1 }]) { a, _ in a }) == nil,
+              "two disagreeing tables of the right length mean no clock rather than a guess")
+        check(S.table(forStateCount: 7, in: tables) == nil, "no table of that length, no clock")
     }
 }

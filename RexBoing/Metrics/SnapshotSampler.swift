@@ -195,7 +195,8 @@ public final class SnapshotSampler: @unchecked Sendable {
 
         if shouldSamplePower(uptime: uptime) {
             let powerInterval = lastPowerSampleUptime.map { uptime - $0 } ?? interval
-            cachedPower = power?.sample(interval: powerInterval) ?? IOReportSampler.Reading()
+            cachedPower = power?.sample(
+                interval: powerInterval, clocks: detailedMetricsVisible) ?? IOReportSampler.Reading()
             cachedSystemPower = systemPower?.sample() ?? SystemPowerSampler.Reading()
             lastPowerSampleUptime = uptime
         }

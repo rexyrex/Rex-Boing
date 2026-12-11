@@ -259,6 +259,10 @@ enum MetricsCheck {
         print("Package power \(watts(powerReading.power.packageWatts)) · "
             + "CPU \(watts(powerReading.power.cpuWatts)) · "
             + "GPU \(watts(powerReading.power.gpuWatts))")
+        func clock(_ value: Double?) -> String { value.map(Format.frequency) ?? "unavailable" }
+        print("Clocks E \(clock(powerReading.efficiencyClockMHz)) · "
+            + "P \(clock(powerReading.performanceClockMHz)) · "
+            + "GPU \(clock(powerReading.gpuClockMHz))")
         print("System power "
             + (systemPowerReading.systemTotalWatts.map(Format.watts) ?? "unavailable")
             + (systemPowerReading.dcInWatts.map { " · DC in " + Format.watts($0) } ?? ""))
