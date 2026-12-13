@@ -100,6 +100,12 @@ enum MCPIdentity {
         "codex mcp add \(serverName) -- \(shellQuoted(executablePath)) mcp"
     }
 
+    /// Antigravity has no command to register a server with, only a file it
+    /// reads when it starts; this is the entry for it (see AntigravityConfig).
+    static var antigravityServer: AntigravityConfig.Server {
+        AntigravityConfig.Server(name: serverName, command: executablePath, args: ["mcp"])
+    }
+
     /// Whether the user has left agent access on. Read through CFPreferences
     /// rather than `UserDefaults.standard`, so the bridge sees a change the
     /// app made a moment ago without either process registering defaults or

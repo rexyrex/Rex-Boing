@@ -97,6 +97,10 @@ enum MCPBridge {
         Register it with:
           \(MCPIdentity.claudeCodeCommand)
           \(MCPIdentity.codexCommand)
+
+        Antigravity has no such command. Add this to \(AntigravityConfig.displayPath)
+        (Settings › General › AI agents can do it for you), then restart Antigravity:
+        \(MCPIdentity.antigravityServer.snippet.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n"))
         """
         emit(text + "\n", to: status == 0 ? .standardOutput : .standardError)
         return status

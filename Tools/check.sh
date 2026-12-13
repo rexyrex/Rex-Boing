@@ -29,9 +29,10 @@
 #   mcp      the MCP server's protocol against scripted messages, every
 #            tool's schema and argument forms, payloads from synthetic
 #            snapshots held to the conventions (units, missing-not-zero,
-#            bounded sizes), and the bridge's relay over a real message port
-#            to a stand-in app, under many simultaneous calls and across the
-#            app quitting soon after the bridge started it
+#            bounded sizes), adding the server to Antigravity's file (in a
+#            temporary folder), and the bridge's relay over a real message
+#            port to a stand-in app, under many simultaneous calls and across
+#            the app quitting soon after the bridge started it
 #   update   the update check's version comparison and its reading of
 #            GitHub's release JSON, without asking GitHub anything
 #   engine   the full engine against live samplers, without a status item
@@ -47,7 +48,7 @@ if [ $# -eq 0 ]; then
 elif [ "$1" = "--pure" ]; then
     CHECKS=("${PURE[@]}")
 elif [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    sed -n '2,38p' "$0"
+    sed -n '2,39p' "$0"
     exit 0
 else
     CHECKS=("$@")
@@ -94,7 +95,7 @@ sources_for() {
                  RexBoing/Metrics/Format.swift ;;
         mcp)
             echo RexBoing/App/MCPJSON.swift RexBoing/App/MCPProtocol.swift RexBoing/App/MCPTools.swift \
-                 RexBoing/App/MCPPayloads.swift RexBoing/App/MCPBridge.swift \
+                 RexBoing/App/MCPPayloads.swift RexBoing/App/MCPBridge.swift RexBoing/App/AntigravityConfig.swift \
                  RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift RexBoing/Metrics/Format.swift \
                  RexBoing/Metrics/History.swift RexBoing/Metrics/MinuteHistory.swift \
                  RexBoing/Metrics/ProcessHistory.swift RexBoing/Metrics/UsageLedger.swift ;;

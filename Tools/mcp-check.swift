@@ -4,14 +4,15 @@ import Foundation
 // tool's schema, the argument forms, payloads encoded from synthetic
 // snapshots and histories held to the shared conventions (units in key
 // names, missing-not-zero, finite numbers, ISO 8601 times, bounded lists),
-// and the bridge's real relay over a real message port to a stand-in app
-// (this executable run with --fake-app), under many simultaneous calls and
-// through the stand-in quitting and coming back. Nothing here reads this
-// machine's hardware.
+// adding the server to Antigravity's file (a stand-in in a temporary folder,
+// never the real one), and the bridge's real relay over a real message port
+// to a stand-in app (this executable run with --fake-app), under many
+// simultaneous calls and through the stand-in quitting and coming back.
+// Nothing here reads this machine's hardware.
 //
 // swiftc -O -o /tmp/mcp-check Tools/mcp-check.swift RexBoing/App/MCPJSON.swift \
 //   RexBoing/App/MCPProtocol.swift RexBoing/App/MCPTools.swift RexBoing/App/MCPPayloads.swift \
-//   RexBoing/App/MCPBridge.swift \
+//   RexBoing/App/MCPBridge.swift RexBoing/App/AntigravityConfig.swift \
 //   RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift RexBoing/Metrics/Format.swift \
 //   RexBoing/Metrics/History.swift RexBoing/Metrics/MinuteHistory.swift \
 //   RexBoing/Metrics/ProcessHistory.swift RexBoing/Metrics/UsageLedger.swift
@@ -30,6 +31,7 @@ struct MCPCheck {
         }
         checkJSON()
         checkProtocol()
+        checkAntigravity()
         checkSchemas()
         checkArguments()
         checkSnapshotPayloads()
@@ -469,6 +471,152 @@ struct MCPCheck {
         }
         check(MCPIdentity.shellQuoted(paths[0]) == "\"\(paths[0])\"" && MCPIdentity.shellQuoted(paths[2]).hasPrefix("'"),
               "paths are double-quoted, and single-quoted when a ! would be expanded inside double quotes")
+    }
+
+    // MARK: - Antigravity
+
+    /// Antigravity's file, in a temporary folder: never the real one.
+    static func checkAntigravity() {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent("mcp-check-antigravity-\(getpid())-\(UUID().uuidString)")
+        defer { try? manager.removeItem(at: folder) }
+        let server = AntigravityConfig.Server(
+            name: "rex-boing", command: "/Applications/Rex Boing.app/Contents/MacOS/Rex Boing", args: ["mcp"])
+        let entry: JSONValue = ["command": "/Applications/Rex Boing.app/Contents/MacOS/Rex Boing", "args": ["mcp"]]
+        func text(_ url: URL) -> String? { try? String(contentsOf: url, encoding: .utf8) }
+        func json(_ url: URL) -> JSONValue? { (try? Data(contentsOf: url)).flatMap { try? JSONValue.parse($0) } }
+        func leftovers(_ directory: URL) -> [String] {
+            ((try? manager.contentsOfDirectory(atPath: directory.path)) ?? []).filter { $0.hasSuffix(".tmp") }
+        }
+        func added(_ url: URL) -> Bool {
+            do { try AntigravityConfig.add(server, at: url); return true } catch { return false }
+        }
+
+        check((try? JSONValue.parse(server.snippet)) == ["mcpServers": ["rex-boing": entry]],
+              "Antigravity: the entry to copy is the file with only this server in it")
+        let odd = AntigravityConfig.Server(name: "rex-boing", command: #"/Users/a/Odd "quoted" \ dir/Rex Boing"#, args: ["mcp"])
+        check((try? JSONValue.parse(odd.snippet))?["mcpServers"]?["rex-boing"]?["command"] == .string(odd.command),
+              "Antigravity: a path with quotes and backslashes survives the entry to copy")
+        check(MCPIdentity.antigravityServer.name == MCPIdentity.serverName && MCPIdentity.antigravityServer.args == ["mcp"]
+              && MCPIdentity.antigravityServer.command == MCPIdentity.executablePath,
+              "Antigravity: the entry runs this executable with mcp, under the server's name")
+
+        // No file, not even its folder.
+        let fresh = folder.appendingPathComponent("fresh/.gemini/config/mcp_config.json")
+        check(AntigravityConfig.state(of: server, at: fresh) == .missing, "Antigravity: no file is missing")
+        check(added(fresh) && json(fresh) == ["mcpServers": ["rex-boing": entry]]
+              && AntigravityConfig.state(of: server, at: fresh) == .added,
+              "Antigravity: adding creates the file and its folder, and then it is added")
+
+        // Empty, as Antigravity leaves it.
+        let empty = folder.appendingPathComponent("empty/mcp_config.json")
+        try? manager.createDirectory(at: empty.deletingLastPathComponent(), withIntermediateDirectories: true)
+        manager.createFile(atPath: empty.path, contents: Data())
+        check(AntigravityConfig.state(of: server, at: empty) == .missing, "Antigravity: an empty file is missing")
+        check(added(empty) && AntigravityConfig.state(of: server, at: empty) == .added, "Antigravity: an empty file is added to")
+
+        // A file of other servers, laid out by hand, with a key in an env
+        // and its permissions narrowed.
+        let handWritten = """
+        {
+          "mcpServers": {
+            "am": {
+              "command": "/Users/a/.local/bin/am",
+              "args": ["mcp", "--profile", "core"]
+            },
+            "keyed": {
+              "command": "/usr/local/bin/keyed",
+              "args": [],
+              "env": {
+                "API_KEY": "secret"
+              },
+              "disabled": true
+            },
+            "remote": {
+              "url": "https://example.com/mcp"
+            }
+          },
+          "zeta": {
+            "list": [1, "two", null, false],
+            "n": 1.5,
+            "nested": [
+              {
+                "a": null
+              },
+              2
+            ]
+          }
+        }
+
+        """
+        let others = folder.appendingPathComponent("others/mcp_config.json")
+        try? manager.createDirectory(at: others.deletingLastPathComponent(), withIntermediateDirectories: true)
+        manager.createFile(atPath: others.path, contents: Data(handWritten.utf8), attributes: [.posixPermissions: 0o600])
+        let before = json(others)
+        check(AntigravityConfig.state(of: server, at: others) == .missing, "Antigravity: a file of other servers is missing this one")
+        check(added(others), "Antigravity: adding to a file of other servers succeeds")
+        let after = json(others)
+        var expected = before?.objectValue ?? [:]
+        var servers = expected["mcpServers"]?.objectValue ?? [:]
+        servers["rex-boing"] = entry
+        expected["mcpServers"] = .object(servers)
+        check(after == .object(expected), "Antigravity: every other server and key is kept as it was")
+        check((try? manager.attributesOfItem(atPath: others.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600,
+              "Antigravity: the file keeps its permissions")
+        check(leftovers(others.deletingLastPathComponent()).isEmpty, "Antigravity: no temporary file is left behind")
+        let once = text(others)
+        check(added(others) && text(others) == once, "Antigravity: adding again changes nothing")
+        // The layout these files are written in by hand survives a rewrite:
+        // the only change is the new entry.
+        let withEntry = handWritten.replacingOccurrences(of: """
+              "url": "https://example.com/mcp"
+            }
+        """, with: """
+              "url": "https://example.com/mcp"
+            },
+            "rex-boing": {
+              "command": "/Applications/Rex Boing.app/Contents/MacOS/Rex Boing",
+              "args": ["mcp"]
+            }
+        """)
+        check(withEntry != handWritten && text(others) == withEntry,
+              "Antigravity: a file laid out by hand keeps its layout, and only gains the entry")
+
+        // An entry of the same name: another copy, or this one with options.
+        let elsewhere = folder.appendingPathComponent("elsewhere/mcp_config.json")
+        try? manager.createDirectory(at: elsewhere.deletingLastPathComponent(), withIntermediateDirectories: true)
+        manager.createFile(atPath: elsewhere.path, contents: Data(#"{"mcpServers":{"rex-boing":{"command":"/Users/a/dist/Rex Boing.app/Contents/MacOS/Rex Boing","args":["mcp"],"env":{"X":"1"},"disabled":false}}}"#.utf8))
+        check(AntigravityConfig.state(of: server, at: elsewhere) == .elsewhere(command: "/Users/a/dist/Rex Boing.app/Contents/MacOS/Rex Boing"),
+              "Antigravity: an entry running another copy is elsewhere, naming it")
+        check(added(elsewhere) && json(elsewhere)?["mcpServers"]?["rex-boing"]
+              == ["command": .string(server.command), "args": ["mcp"], "env": ["X": "1"], "disabled": false],
+              "Antigravity: updating it points it here and keeps its own settings")
+        manager.createFile(atPath: elsewhere.path, contents: Data(#"{"mcpServers":{"rex-boing":{"command":"/Applications/Rex Boing.app/Contents/MacOS/Rex Boing","args":["mcp","--no-launch"]}}}"#.utf8))
+        check(AntigravityConfig.state(of: server, at: elsewhere) == .added,
+              "Antigravity: an entry with an option of the person's own is still added")
+
+        // Files it must not touch.
+        for (name, contents) in [("not JSON", "{\"mcpServers\": {,}"), ("an array", "[1, 2]"),
+                                 ("mcpServers a list", #"{"mcpServers": ["rex-boing"]}"#), ("with comments", "{\n  // mine\n}\n")] {
+            let bad = folder.appendingPathComponent("bad-\(UUID().uuidString)/mcp_config.json")
+            try? manager.createDirectory(at: bad.deletingLastPathComponent(), withIntermediateDirectories: true)
+            manager.createFile(atPath: bad.path, contents: Data(contents.utf8))
+            var unreadable = false
+            if case .unreadable = AntigravityConfig.state(of: server, at: bad) { unreadable = true }
+            check(unreadable && !added(bad) && text(bad) == contents && leftovers(bad.deletingLastPathComponent()).isEmpty,
+                  "Antigravity: a file that is \(name) is unreadable, and adding leaves it exactly as it was")
+        }
+
+        // A file linked from elsewhere stays linked.
+        let real = folder.appendingPathComponent("dotfiles/mcp_config.json")
+        let link = folder.appendingPathComponent("linked/mcp_config.json")
+        try? manager.createDirectory(at: real.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? manager.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        manager.createFile(atPath: real.path, contents: Data(#"{"mcpServers":{}}"#.utf8))
+        try? manager.createSymbolicLink(at: link, withDestinationURL: real)
+        check(added(link) && (try? manager.destinationOfSymbolicLink(atPath: link.path)) == real.path
+              && json(real)?["mcpServers"]?["rex-boing"] == entry && AntigravityConfig.state(of: server, at: link) == .added,
+              "Antigravity: a linked file is written where the link points, and stays a link")
     }
 
     // MARK: - Schemas

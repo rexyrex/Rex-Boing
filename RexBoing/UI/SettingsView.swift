@@ -72,12 +72,13 @@ struct SettingsView: View {
 
             Section("AI agents") {
                 Toggle("Let AI agents read this Mac's readings", isOn: $preferences.mcpEnabled)
-                Text("Agents such as Claude Code and Codex can ask Rex Boing over MCP for its readings, top processes and recent history: read-only, on this Mac, and nothing runs until an agent asks. Register it with the command for yours.")
+                Text("Agents such as Claude Code, Codex and Antigravity can ask Rex Boing over MCP for its readings, top processes and recent history: read-only, on this Mac, and nothing runs until an agent asks. Register it with the command for yours, or add it to Antigravity's list.")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                 if preferences.mcpEnabled {
                     RegistrationCommand(agent: "Claude Code", command: MCPIdentity.claudeCodeCommand)
                     RegistrationCommand(agent: "Codex", command: MCPIdentity.codexCommand)
+                    AntigravityRegistration(server: MCPIdentity.antigravityServer)
                 }
             }
 
@@ -327,6 +328,115 @@ private struct RegistrationCommand: View {
             try? await Task.sleep(for: .seconds(1.5))
             copied = false
         }
+    }
+}
+
+/// Antigravity's entry. Antigravity has no command that adds a server, so
+/// the entry is shown to copy, and Add to Antigravity puts it in
+/// Antigravity's file for the person, keeping everything else there. The
+/// file is only read to show where it stands, and written only by that
+/// button.
+private struct AntigravityRegistration: View {
+    let server: AntigravityConfig.Server
+    @State private var state: AntigravityConfig.State = .missing
+    @State private var lastAction: Action?
+    @State private var copied = false
+
+    private enum Action: Equatable {
+        case copied
+        case added
+        case failed(String)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Antigravity")
+                Spacer(minLength: 4)
+                Button(addTitle) { add() }
+                    .controlSize(.small)
+                    .disabled(!canAdd)
+                Button(copied ? "Copied" : "Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(server.snippet, forType: .string)
+                    copied = true
+                    lastAction = .copied
+                }
+                .controlSize(.small)
+            }
+            Text(server.snippet)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(message)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear(perform: refresh)
+        // The file may have been changed elsewhere meanwhile: by Antigravity,
+        // or by hand.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
+    }
+
+    private var path: String { AntigravityConfig.displayPath }
+    private let restart = "Antigravity reads the file only when it starts, so restart it, or refresh it under … › MCP Servers."
+
+    private var addTitle: String {
+        switch state {
+        case .added: return "Added"
+        case .elsewhere: return "Update"
+        case .missing, .unreadable: return "Add to Antigravity"
+        }
+    }
+
+    private var canAdd: Bool {
+        switch state {
+        case .missing, .elsewhere: return true
+        case .added, .unreadable: return false
+        }
+    }
+
+    private var message: String {
+        if case .failed(let reason) = lastAction {
+            return "Couldn't write \(path): \(reason). Copy the entry and paste it in yourself."
+        }
+        switch state {
+        case .unreadable(let failure):
+            return "\(path) \(failure), so Rex Boing leaves it as it is. Copy the entry and paste it in yourself."
+        case .added:
+            return lastAction == .added
+                ? "Added to \(path). Restart Antigravity, or refresh it under … › MCP Servers, to pick it up."
+                : "Already in \(path). If Antigravity doesn't list \(server.name) yet, restart it, or refresh it under … › MCP Servers."
+        case _ where lastAction == .copied:
+            return "Copied. Paste it into \(path), inside mcpServers if other servers are there. \(restart)"
+        case .elsewhere(let command):
+            return "\(path) has \(server.name) running \(command). Update points it at this copy and keeps everything else in the file."
+        case .missing:
+            return "Antigravity has no command for this. Add to Antigravity puts the entry in \(path) and keeps everything else there; or copy it in yourself. \(restart)"
+        }
+    }
+
+    private func refresh() {
+        state = AntigravityConfig.state(of: server)
+    }
+
+    private func add() {
+        do {
+            try AntigravityConfig.add(server)
+            lastAction = .added
+        } catch {
+            lastAction = .failed("\(error)")
+        }
+        refresh()
     }
 }
 

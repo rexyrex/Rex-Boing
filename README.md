@@ -72,8 +72,8 @@ Settings › General turns that off. It downloads and installs nothing itself
   power, battery health, and every app holding off sleep.
 - **Every sensor.** Per-core load and clocks, all 186 temperature sensors on an
   M1 Pro, fans, memory pressure, swap, network and disk.
-- **Ask your AI agent.** Claude Code, Codex and other agents can read the same
-  numbers over MCP: what is hogging the CPU, what that spike was, how hot it
+- **Ask your AI agent.** Claude Code, Codex, Antigravity and other agents can
+  read the same numbers over MCP: what is hogging the CPU, what that spike was, how hot it
   got this afternoon. See [AI agents](#ai-agents-mcp).
 - **Nothing extra running.** No helper tool, no `sudo`, no permission prompts,
   one network request a day (the update check, which carries nothing about
@@ -109,13 +109,32 @@ right now, what caused the spike ten minutes ago, which app used the most
 energy this afternoon, how hot the Mac got, what is keeping it awake.
 
 The server is the app's own executable, run with `mcp`. Register it once with
-your agent; Settings › General › AI agents shows both commands with the path of
+your agent; Settings › General › AI agents shows the commands with the path of
 the copy you are running, ready to copy:
 
 ```bash
 claude mcp add --scope user rex-boing -- "/Applications/Rex Boing.app/Contents/MacOS/Rex Boing" mcp
 codex mcp add rex-boing -- "/Applications/Rex Boing.app/Contents/MacOS/Rex Boing" mcp
 ```
+
+Google Antigravity has no such command: it reads its MCP servers from
+`~/.gemini/config/mcp_config.json` when it starts. *Add to Antigravity*, in
+the same place, puts this entry in that file and keeps everything else there
+(the app writes it only when you press the button), or copy the entry and add
+it yourself:
+
+```json
+{
+  "mcpServers": {
+    "rex-boing": {
+      "command": "/Applications/Rex Boing.app/Contents/MacOS/Rex Boing",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Then restart Antigravity, or refresh it under … › MCP Servers.
 
 Any other MCP client takes the same command. From a shell, `mcp --help` prints
 these, `tools` lists the tools, and `call get_snapshot '{"sections":["cpu"]}'`
@@ -625,7 +644,8 @@ The app is ad-hoc signed and **not sandboxed** — the sandbox blocks the Mach
 host ports, whole-system `libproc` access and IORegistry reads the whole app is
 built on. Its one network request is the daily update check (switch it off in
 Settings › General and it makes none), and it writes nothing outside its own
-preferences domain.
+preferences domain, except Antigravity's list of MCP servers when you press
+*Add to Antigravity*.
 
 Another app on the same Mac can ask for the headline readings: while it keeps
 posting the `com.rexyrex.Zoomies.stats.request` distributed notification, Rex
@@ -655,7 +675,8 @@ ramp, the readout widths, the history buffers (per sample and per minute) and
 ledger against a synthetic timeline, the energy meter against synthetic
 publication schedules, the Rex Boing Remote wire format in both directions,
 the MCP server's protocol, tool schemas and payloads held to its conventions,
-with its relay driven over a real message port by many calls at once, and the
+its entry added to a stand-in for Antigravity's file, with its relay driven
+over a real message port by many calls at once, and the
 update check's version comparison and reading of GitHub's release JSON.
 The other three sample the machine they run on, so their readings differ per
 Mac by design; what they assert is availability, finiteness, ranges and
