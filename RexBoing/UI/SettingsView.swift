@@ -388,7 +388,7 @@ private struct AntigravityRegistration: View {
     }
 
     private var path: String { AntigravityConfig.displayPath }
-    private let restart = "Antigravity reads the file only when it starts, so restart it, or refresh it under … › MCP Servers."
+    private let restart = "Antigravity reads the file only when it starts, so restart it; the server then shows under Plugins › Installed › MCP Servers."
 
     private var addTitle: String {
         switch state {
@@ -414,8 +414,8 @@ private struct AntigravityRegistration: View {
             return "\(path) \(failure), so Rex Boing leaves it as it is. Copy the entry and paste it in yourself."
         case .added:
             return lastAction == .added
-                ? "Added to \(path). Restart Antigravity, or refresh it under … › MCP Servers, to pick it up."
-                : "Already in \(path). If Antigravity doesn't list \(server.name) yet, restart it, or refresh it under … › MCP Servers."
+                ? "Added to \(path). Restart Antigravity to pick it up; it then shows under Plugins › Installed › MCP Servers."
+                : "Already in \(path). If Antigravity doesn't list \(server.name) under Plugins › Installed › MCP Servers, restart it."
         case _ where lastAction == .copied:
             return "Copied. Paste it into \(path), inside mcpServers if other servers are there. \(restart)"
         case .elsewhere(let command):

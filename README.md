@@ -134,7 +134,8 @@ it yourself:
 }
 ```
 
-Then restart Antigravity, or refresh it under … › MCP Servers.
+Then restart Antigravity, which reads the file only when it starts; the
+server shows under Plugins › Installed › MCP Servers.
 
 Any other MCP client takes the same command. From a shell, `mcp --help` prints
 these, `tools` lists the tools, and `call get_snapshot '{"sections":["cpu"]}'`
