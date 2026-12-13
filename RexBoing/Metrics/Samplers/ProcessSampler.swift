@@ -27,6 +27,19 @@ struct ProcessSampleResult {
     var workDeltas: [AppWorkDelta] = []
 }
 
+/// The process macOS holds responsible for another: the app behind an XPC
+/// service, the terminal behind what was started in it. It is what Activity
+/// Monitor groups by, exported by libSystem without a header, so it is
+/// resolved at runtime and its absence only shortens a trail. Negative when
+/// the caller may not ask about that process.
+private let responsiblePID: (@convention(c) (pid_t) -> pid_t)? = {
+    guard let pointer = dlsym(
+        UnsafeMutableRawPointer(bitPattern: -2), // RTLD_DEFAULT
+        "responsibility_get_pid_responsible_for_pid")
+    else { return nil }
+    return unsafeBitCast(pointer, to: (@convention(c) (pid_t) -> pid_t).self)
+}()
+
 /// Per-process CPU, memory, energy and GPU usage.
 ///
 /// CPU and energy are cumulative counters, so everything here is a delta
@@ -148,6 +161,11 @@ final class ProcessSampler {
         var rows: [ProcessRow] = []
         var nextBaselines: [Int32: Baseline] = [:]
         var nextIdentities: [Int32: Identity] = [:]
+        // Who started whom, for the owners resolved once the rankings are
+        // known. Kept apart from the identities: a process is handed to
+        // launchd when its parent exits, without anything else about it
+        // changing.
+        var parents: [Int32: Int32] = [:]
         // The all-process list is needed only for the system-wide count. Detailed
         // libproc reads are permitted for this uid's processes; asking for every
         // root/other-user pid merely produces hundreds of predictable EPERMs.
@@ -159,6 +177,7 @@ final class ProcessSampler {
         rows.reserveCapacity(pids.count)
         nextBaselines.reserveCapacity(pids.count)
         nextIdentities.reserveCapacity(pids.count)
+        parents.reserveCapacity(pids.count)
 
         for pid in pids {
             guard pid > 0 else { continue }
@@ -199,6 +218,7 @@ final class ProcessSampler {
                     attribution: Self.attribution(name: currentName, path: path))
             }
             nextIdentities[pid] = identity
+            parents[pid] = Int32(bitPattern: info.pbsd.pbi_ppid)
 
             var row = ProcessRow(pid: pid, name: identity.name, startTime: startTime)
             row.executablePath = identity.path
@@ -354,11 +374,174 @@ final class ProcessSampler {
             metrics.leaders[metric] = Self.rank(
                 rows, by: metric, limit: ProcessMetrics.leaderboardDepth)
         }
+        resolveOwners(of: &metrics.leaders, parents: parents)
         result.metrics = metrics
         // The floor applies after aggregation, so an app of many small helpers
         // qualifies on their sum even when no one member would alone.
         result.workDeltas = work.values.filter(\.isMeasurable)
         return result
+    }
+
+    // MARK: - Owners
+
+    /// Names of booted simulators by the pid of their `launchd_sim`, with the
+    /// start time that says the pid is still that simulator's.
+    private var simulatorNames: [Int32: (startTime: UInt64, name: String?)] = [:]
+    /// `CFBundleExecutable` by bundle path. Read once: a bundle's own program
+    /// does not change while anything runs out of it.
+    private var bundleExecutables: [String: String?] = [:]
+
+    /// Fills in what each ranked process belongs to.
+    ///
+    /// Only the rows that placed: the rankings hold a few dozen processes
+    /// between them, and a trail is a handful of dictionary reads, so this
+    /// costs nothing next to the scan that produced the table. Resolved
+    /// fresh on every pass rather than cached with the identity, because a
+    /// trail changes without the process doing so, when a parent exits.
+    private func resolveOwners(
+        of leaders: inout [ProcessMetric: [ProcessRow]], parents: [Int32: Int32]
+    ) {
+        // Ancestors the table does not hold: another user's (root's login
+        // and sshd above a shell), read once per pass.
+        var foreign: [Int32: ProcessLineage.Node?] = [:]
+        let lineage = ProcessLineage(
+            node: { [self] pid in
+                if let identity = identities[pid], let parent = parents[pid] {
+                    return ProcessLineage.Node(
+                        pid: pid, parentPID: parent,
+                        name: runningApplications[pid]?.localizedName ?? identity.name,
+                        path: identity.path)
+                }
+                if let known = foreign[pid] { return known }
+                let node = foreignNode(pid: pid)
+                foreign[pid] = node
+                return node
+            },
+            responsible: { pid in
+                guard let answerable = responsiblePID?(pid), answerable > 0 else { return nil }
+                return answerable
+            },
+            appName: { [self] pid in runningApplications[pid]?.localizedName },
+            simulatorName: { [self] pid in simulatorName(launchd: pid) },
+            bundleExecutable: { [self] bundle in bundleExecutable(of: bundle) })
+
+        var resolved: [Int32: ProcessLineage.Resolution] = [:]
+        for metric in ProcessMetric.allCases {
+            guard var rows = leaders[metric] else { continue }
+            for index in rows.indices {
+                let pid = rows[index].pid
+                let resolution: ProcessLineage.Resolution
+                if let known = resolved[pid] {
+                    resolution = known
+                } else {
+                    resolution = lineage.resolve(pid: pid)
+                    resolved[pid] = resolution
+                }
+                rows[index].parentPID = resolution.parentPID
+                rows[index].owner = resolution.owner
+                rows[index].ancestors = resolution.ancestors
+            }
+            leaders[metric] = rows
+        }
+
+        // A simulator that shut down leaves its name behind; drop the names
+        // of pids no trail reached this pass once there are many.
+        if simulatorNames.count > 64 { simulatorNames.removeAll() }
+        if bundleExecutables.count > 512 { bundleExecutables.removeAll() }
+    }
+
+    /// A process outside this user's table, from what the kernel tells
+    /// anyone: its parent, its short name and its path.
+    private func foreignNode(pid: Int32) -> ProcessLineage.Node? {
+        guard pid > 0 else { return nil }
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        var name = withUnsafeBytes(of: &info.kp_proc.p_comm) { buffer in
+            String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+        let path = executablePath(pid: pid)
+        // `p_comm` stops at 16 bytes; the path has the whole name.
+        if let file = path?.split(separator: "/").last, file.count > name.count,
+           file.hasPrefix(name) {
+            name = String(file)
+        }
+        guard !name.isEmpty else { return nil }
+        return ProcessLineage.Node(
+            pid: pid, parentPID: info.kp_eproc.e_ppid, name: name, path: path)
+    }
+
+    /// The device a `launchd_sim` boots, by the name Xcode shows for it.
+    ///
+    /// Its one argument is `…/CoreSimulator/Devices/<UDID>/data/var/run/
+    /// launchd_bootstrap.plist`, and the device's folder holds a
+    /// `device.plist` with the name.
+    private func simulatorName(launchd pid: Int32) -> String? {
+        let startTime = identities[pid]?.startTime ?? 0
+        if let cached = simulatorNames[pid], cached.startTime == startTime {
+            return cached.name
+        }
+        var name: String?
+        if let folder = Self.simulatorDeviceFolder(in: arguments(pid: pid)) {
+            let plist = URL(fileURLWithPath: folder).appendingPathComponent("device.plist")
+            name = NSDictionary(contentsOf: plist)?["name"] as? String
+        }
+        simulatorNames[pid] = (startTime, name)
+        return name
+    }
+
+    static func simulatorDeviceFolder(in arguments: [String]) -> String? {
+        for argument in arguments {
+            guard let range = argument.range(of: "/CoreSimulator/Devices/") else { continue }
+            let rest = argument[range.upperBound...]
+            let identifier = rest.prefix { $0 != "/" }
+            guard UUID(uuidString: String(identifier)) != nil else { continue }
+            return String(argument[..<range.upperBound]) + identifier
+        }
+        return nil
+    }
+
+    /// A process's arguments from `KERN_PROCARGS2`, which the kernel gives
+    /// for this user's processes: an argument count, the executable's path,
+    /// padding, then the arguments.
+    private func arguments(pid: Int32) -> [String] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {
+            return []
+        }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {
+            return []
+        }
+        let count = buffer.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+        var index = MemoryLayout<Int32>.size
+        // The executable's path, then the zeros that pad it.
+        while index < size, buffer[index] != 0 { index += 1 }
+        while index < size, buffer[index] == 0 { index += 1 }
+        var arguments: [String] = []
+        while index < size, arguments.count < min(count, 16) {
+            let start = index
+            while index < size, buffer[index] != 0 { index += 1 }
+            arguments.append(String(decoding: buffer[start..<index], as: UTF8.self))
+            index += 1
+        }
+        return arguments
+    }
+
+    private func bundleExecutable(of bundle: String) -> String? {
+        if let cached = bundleExecutables[bundle] { return cached }
+        let root = URL(fileURLWithPath: bundle)
+        // A Mac bundle keeps its Info.plist in Contents; an iOS one beside
+        // its program.
+        let stated = [root.appendingPathComponent("Contents/Info.plist"),
+                      root.appendingPathComponent("Info.plist")]
+            .lazy
+            .compactMap { NSDictionary(contentsOf: $0)?["CFBundleExecutable"] as? String }
+            .first
+        bundleExecutables[bundle] = stated
+        return stated
     }
 
     // MARK: - App attribution

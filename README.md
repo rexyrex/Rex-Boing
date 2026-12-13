@@ -61,7 +61,8 @@ Settings › General turns that off. It downloads and installs nothing itself
   red at 100%, and there are sixteen of it.
 - **Which app is using what.** Top processes by CPU, memory, GPU, energy or
   disk I/O, live or over the last 5 minutes to 24 hours, with helpers folded
-  into their app.
+  into their app. A live row says what its process runs under: `python3.11`
+  reads "oMLX", a script a coding agent started reads "Claude › claude".
 - **What was that spike?** Click any graph to see every process at that
   instant, with all five measures and wakeups side by side.
 - **A window when you want one.** The Monitor window keeps every reading open
@@ -257,7 +258,7 @@ out of colour and keeps the label colour throughout.
 | Graphics | Device / renderer / tiler utilisation, GPU clock, GPU power, core count, mapped and allocated memory, GPU temperature |
 | Memory | App / wired / compressed / cached breakdown, kernel memory-pressure level, free, inactive, purgeable — **and swap**: used, free, page-in and page-out rates, encryption state |
 | Thermals | CPU, GPU, peak and battery temperatures, fan speeds against their rated range, OS thermal-pressure state, and every individual sensor (186 on an M1 Pro) grouped by subsystem |
-| Top processes | Ranked by **CPU, memory, GPU, energy or disk I/O**, with app icons — **Live** per process, right-click to reveal, copy or quit, or by app over the last **5 minutes to 24 hours**, helpers folded into the app they belong to |
+| Top processes | Ranked by **CPU, memory, GPU, energy or disk I/O**, with app icons — **Live** per process, right-click to reveal, copy or quit, or by app over the last **5 minutes to 24 hours**, helpers folded into the app they belong to. Each live row names beside the process **what it runs under**: the app, the booted simulator, or the master process that started it, and the master process between where there is one ("Terminal › make") |
 | Power | Whole-machine draw as the headline and history graph — the SMC's system rail, so fans, display and SSD count, on mains as well as on battery — beside per-component CPU / GPU / Neural Engine / SoC package tiles and the live DC-in draw, battery charge, cycle count, health, cell temperature and condition — and **who is keeping the Mac awake**: every process holding a display- or system-sleep assertion, with its own stated reason in the tooltip |
 | Network | Up/down rates with history and session totals, primary interface and local address |
 | Storage | Read/write rates with history and session totals, volume capacity |
@@ -268,6 +269,15 @@ usually the quickest way to find out what is keeping the GPU awake. The disk
 ranking counts traffic that actually reached the device, so reads served from
 the page cache do not inflate it, and it is the fastest answer to "what is
 hammering the SSD".
+
+A process's own name is often no answer: the busiest thing on the GPU is
+`python3.11`, and five rows are `node`. So each live row is traced up through
+the processes that started it, to the outermost app on that trail, a booted
+simulator's device, or failing both the outermost command that is not a shell.
+Where the trail ends at launchd, as it does for an XPC service and for a
+script that outlived its shell, it carries on at the process macOS holds
+responsible. The tooltip lists the whole trail, and the process breakdown has
+a **Belongs To** column to sort by.
 
 **Monitor window** (right-click the item, the window button in the
 dashboard's header, or open Rex Boing again while it is running)
@@ -366,13 +376,15 @@ Everything runs unprivileged. No helper tool, no `sudo`, no `powermetrics`.
 | Whole-machine power | AppleSMC system rails — `PSTR` total (the `PD0R` input rail on a desktop that leaves `PSTR` at 0), `PDTR` DC-in |
 | Per-process CPU / memory / energy / disk I/O / wakeups | `libproc` — `proc_pidinfo`, `proc_pid_rusage` |
 | Per-process GPU | `IOUserClientCreator` + `AppUsage.accumulatedGPUTime` per accelerator client |
+| What a process runs under | Parent pids from `libproc` and `KERN_PROC`, `responsibility_get_pid_responsible_for_pid` where they end at launchd, a simulator's name from its `device.plist` |
 | Battery | `IOPowerSources` and `AppleSmartBattery` |
 | Sleep assertions | `IOPMCopyAssertionsByProcess` — the same source `pmset -g assertions` reads |
 
-Two of these are private API bound at runtime with `dlsym`: `IOReport` (power
-and clocks) and `IOHIDEventSystemClient` (a fallback sensor path used only when
-the SMC is unavailable). Both are optional — if either fails to resolve the app
-hides those rows instead of misreporting. Settings → About lists which sources
+Three of these are private API bound at runtime with `dlsym`: `IOReport` (power
+and clocks), `IOHIDEventSystemClient` (a fallback sensor path used only when
+the SMC is unavailable) and the responsible-process lookup. All are optional —
+if one fails to resolve the app hides those rows instead of misreporting, and
+without the last a trail simply ends at launchd. Settings → About lists which sources
 resolved on your Mac.
 
 ### Sensor classification

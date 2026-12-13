@@ -200,6 +200,14 @@ enum LedgerCheck {
         let sampler = ProcessSampler()
         let ledger = UsageLedger()
 
+        // A child that keeps a core busy, so it places in the CPU ranking
+        // and its row can be asked who started it.
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/yes")
+        child.standardOutput = FileHandle.nullDevice
+        try? child.run()
+        defer { child.terminate() }
+
         _ = sampler.sample(interval: 0.5, discardCounterDeltas: true)
         // Guarantee this process itself does measurable work in the window.
         let spinUntil = Date().addingTimeInterval(0.05)
@@ -224,6 +232,20 @@ enum LedgerCheck {
         check(report.rows.contains {
             $0.attribution.displayName.contains("ledger-check")
         }, "this process's own work is attributed to it")
+
+        let busy = sampled.metrics.leaders[.cpu]?.first { $0.pid == child.processIdentifier }
+        check(busy?.name == "yes" && busy?.parentPID == getpid()
+                && busy?.ancestors.first?.pid == getpid()
+                && busy?.ancestors.first?.name.contains("ledger-check") == true,
+              "a child's row names this process as the one that started it")
+        check(busy?.owner != nil && busy?.ownerLabel != nil,
+              "and what it runs under: \(busy?.ownerLabel ?? "nothing")")
+        let own = sampled.metrics.rankedUnion().first { $0.pid == getpid() }
+        check(own == nil || own?.parentPID != nil, "this process's own row has a parent")
+        check(sampled.metrics.rankedUnion().allSatisfy { row in
+            row.ancestors.count <= 8 && !row.ancestors.contains { $0.pid == row.pid || $0.name.isEmpty }
+                && row.owner?.name.isEmpty != true
+        }, "every ranked row's trail is short, named and never its own")
 
         let cores = ProcessInfo.processInfo.activeProcessorCount
         let ceiling = UInt64(0.6 * Double(cores) * 1.5e9)

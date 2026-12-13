@@ -260,7 +260,7 @@ struct MCPCheck {
     static let unitSuffixes = ["Percent", "Bytes", "BytesPerSecond", "PerSecond", "Celsius", "Watts", "RPM", "MHz", "Seconds", "Joules"]
     /// Counts, indices and scores: numbers whose key needs no unit.
     static let unitless: Set<String> = [
-        "pid", "index", "count", "total", "samples", "tables", "tablesPlaced", "processCount", "threadCount",
+        "pid", "parentPid", "viaPid", "index", "count", "total", "samples", "tables", "tablesPlaced", "processCount", "threadCount",
         "threads", "coreCount", "physicalCores", "logicalCores", "performanceCores", "efficiencyCores",
         "cycleCount", "sensorCount", "oneMinute", "fiveMinutes", "fifteenMinutes", "energyImpact", "wakeups",
         "capacity", "capacityMinutes", "minutes", "messagesAnswered",
@@ -657,8 +657,15 @@ struct MCPCheck {
         for metric in ProcessMetric.allCases {
             leaders[metric] = (0..<20).map { (index: Int) -> ProcessRow in
                 let rank = Double(index)
-                return row(Int32(1000 + index), "proc\(index)", cpu: 150 - rank, gpu: 20 - rank, energy: 30 - rank,
-                           disk: 1000 * (20 - rank), path: "/Applications/Busy.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper")
+                var row = row(Int32(1000 + index), "proc\(index)", cpu: 150 - rank, gpu: 20 - rank, energy: 30 - rank,
+                              disk: 1000 * (20 - rank), path: "/Applications/Busy.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper")
+                // A helper two processes below a terminal's build.
+                row.parentPID = 900
+                row.owner = ProcessOwner(kind: .app, name: "Terminal", pid: 700, bundlePath: "/Applications/Terminal.app",
+                                         via: ProcessAncestor(pid: 800, name: "make"))
+                row.ancestors = [ProcessAncestor(pid: 900, name: "zsh"), ProcessAncestor(pid: 800, name: "make"),
+                                 ProcessAncestor(pid: 700, name: "Terminal")]
+                return row
             }
         }
         // Another user's GPU client: only its GPU share is readable.
@@ -740,11 +747,18 @@ struct MCPCheck {
         let first = top["processes"]?.arrayValue?.first
         check(first?["cpuPercent"] == .int(150) && first?["app"] == "Busy" && isISO(first?["startedAt"]) && first?["energyWatts"] == .int(3),
               "a row carries percent of one core, its outermost app, its start and its watts")
+        let owner = first?["owner"]
+        check(owner?["kind"] == "app" && owner?["name"] == "Terminal" && owner?["pid"] == .int(700)
+              && owner?["via"] == "make" && owner?["viaPid"] == .int(800) && owner?["bundlePath"] == nil,
+              "a row names what it runs under: the app and the master process between")
+        check(first?["parentPid"] == .int(900) && first?["startedBy"]?.arrayValue == ["zsh", "make", "Terminal"],
+              "and its parent and the processes that started it, nearest first")
         let gpu = MCPPayload.processes(snapshot, sortBy: .gpu, limit: 20, now: now)
         let windowServer = gpu["processes"]?.arrayValue?.last
         check(windowServer?["name"] == "WindowServer" && windowServer?["gpuPercent"] == .int(7)
               && windowServer?["gpuTimeSeconds"] == .double(1.25) && first?["gpuTimeSeconds"] == nil
-              && windowServer?["cpuPercent"] == nil && windowServer?["memoryBytes"] == nil,
+              && windowServer?["cpuPercent"] == nil && windowServer?["memoryBytes"] == nil
+              && windowServer?["owner"] == nil && windowServer?["parentPid"] == nil && windowServer?["startedBy"] == nil,
               "another user's GPU client carries only what could be read")
         check(gpu["truncated"] == true && gpu["total"] == nil && size(gpu) < 12_000,
               "a full leaderboard is cut even at its own depth, and stays small (\(size(gpu)) bytes)")

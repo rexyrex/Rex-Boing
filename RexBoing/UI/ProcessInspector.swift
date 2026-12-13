@@ -358,6 +358,18 @@ struct ProcessInspectorView: View {
             }
             .width(min: 140, ideal: 200)
 
+            // The app, simulator or master process it runs under. Sorting
+            // by it gathers an app's processes together, which is the
+            // nearest this table comes to grouping.
+            TableColumn("Belongs To", value: \.ownerSortKey) { row in
+                Text(row.ownerLabel ?? "")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(tooltip(for: row))
+            }
+            .width(min: 90, ideal: 150)
+
             TableColumn("CPU", value: \.cpuPercent) { row in
                 numeric(String(format: "%.1f%%", row.cpuPercent),
                         tint: row.cpuPercent > 0 ? Palette.cpu : nil)
@@ -396,23 +408,28 @@ struct ProcessInspectorView: View {
             }
             .width(min: 58, ideal: 70)
 
-            // Wakeups ride the energy column rather than getting a tab of
-            // their own: they are the *why* behind a surprising energy figure,
-            // not a resource with a system-wide total to break down.
-            TableColumn("Wakes/s", value: \.wakeupsPerSecond) { row in
-                numeric(Self.wakeups(row.wakeupsPerSecond), tint: nil)
-            }
-            .width(min: 56, ideal: 64)
+            // A table's builder takes ten columns; the last three share a
+            // group to make room for the eleventh.
+            Group {
+                // Wakeups ride the energy column rather than getting a tab
+                // of their own: they are the *why* behind a surprising energy
+                // figure, not a resource with a system-wide total to break
+                // down.
+                TableColumn("Wakes/s", value: \ProcessRow.wakeupsPerSecond) { (row: ProcessRow) in
+                    numeric(Self.wakeups(row.wakeupsPerSecond), tint: nil)
+                }
+                .width(min: 56, ideal: 64)
 
-            TableColumn("Threads", value: \.threadCount) { row in
-                numeric("\(row.threadCount)", tint: nil)
-            }
-            .width(min: 54, ideal: 62)
+                TableColumn("Threads", value: \ProcessRow.threadCount) { (row: ProcessRow) in
+                    numeric("\(row.threadCount)", tint: nil)
+                }
+                .width(min: 54, ideal: 62)
 
-            TableColumn("PID", value: \.pid) { row in
-                numeric("\(row.pid)", tint: nil)
+                TableColumn("PID", value: \ProcessRow.pid) { (row: ProcessRow) in
+                    numeric("\(row.pid)", tint: nil)
+                }
+                .width(min: 54, ideal: 62)
             }
-            .width(min: 54, ideal: 62)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
     }
@@ -434,6 +451,7 @@ struct ProcessInspectorView: View {
 
     private func tooltip(for row: ProcessRow) -> String {
         var text = "\(row.name) — pid \(row.pid)"
+        text += row.lineageLines
         if let bundle = row.bundleIdentifier { text += "\n\(bundle)" }
         if let path = row.executablePath { text += "\n\(path)" }
         return text
@@ -506,7 +524,7 @@ final class ProcessInspectorWindowController: NSObject, NSWindowDelegate {
         let window = NSWindow(contentViewController: hosting)
         window.title = "Process Breakdown"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 980, height: 460))
+        window.setContentSize(NSSize(width: 1120, height: 460))
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()

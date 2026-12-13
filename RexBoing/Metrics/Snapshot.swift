@@ -363,6 +363,62 @@ public struct DiskMetrics: Sendable {
 
 // MARK: - Processes
 
+/// One of the processes a row's process was started by.
+public struct ProcessAncestor: Hashable, Sendable {
+    public var pid: Int32
+    public var name: String
+
+    public init(pid: Int32, name: String) {
+        self.pid = pid
+        self.name = name
+    }
+}
+
+/// What a process belongs to: the app a person would name, a booted
+/// simulator, a service or container on a server, or, where it has none of
+/// those, the outermost process that started it.
+///
+/// A row names the process that did the work, and that is often no answer:
+/// `python3.11` is the model server of one app, `node` the helper of
+/// another. The owner is the answer, found by walking up the processes that
+/// started it rather than by where its executable happens to live.
+public struct ProcessOwner: Hashable, Sendable {
+    public enum Kind: String, Sendable, CaseIterable {
+        case app
+        case simulator
+        /// A unit the service manager runs: `ollama.service` on a Linux
+        /// server, a Windows service.
+        case service
+        case container
+        /// No app or service: the outermost process that started this one.
+        case process
+    }
+
+    public var kind: Kind
+    public var name: String
+    /// The owner's own process, where it is one and it is running.
+    public var pid: Int32?
+    /// The app's bundle on this Mac, for its icon. Never set for a row from
+    /// another machine.
+    public var bundlePath: String?
+    /// The master process between the owner and this one, where there is
+    /// one worth naming: `claude` for a script a Claude Code session in the
+    /// Claude app runs, `make` for a compiler under a terminal. Shells and
+    /// the app's own helpers are passed over.
+    public var via: ProcessAncestor?
+
+    public init(
+        kind: Kind, name: String, pid: Int32? = nil,
+        bundlePath: String? = nil, via: ProcessAncestor? = nil
+    ) {
+        self.kind = kind
+        self.name = name
+        self.pid = pid
+        self.bundlePath = bundlePath
+        self.via = via
+    }
+}
+
 public struct ProcessRow: Identifiable, Hashable, Sendable {
     public var id: Int32 { pid }
     public var pid: Int32
@@ -396,6 +452,18 @@ public struct ProcessRow: Identifiable, Hashable, Sendable {
     /// already removed by the agent. Local rows leave both empty.
     public var user: String?
     public var commandLine: String?
+    /// The process that started this one. Nil when it could not be read; 1
+    /// (launchd, init) for a daemon and for whatever outlived its parent.
+    public var parentPID: Int32?
+    /// The app, simulator, service or master process this one belongs to.
+    /// Nil when it is that app's or service's own main process, and when
+    /// nothing above it says more than its own name does.
+    public var owner: ProcessOwner?
+    /// The processes it was started by, nearest first: its parent, then that
+    /// one's, up to the owner. Where the trail ends at launchd and macOS
+    /// names another process as responsible for it (an XPC service's app,
+    /// the session a detached script came from), the trail goes on there.
+    public var ancestors: [ProcessAncestor] = []
 
     /// Reads and writes together — what the disk ranking ranks by.
     public var diskBytesPerSecond: Double { diskReadBytesPerSecond + diskWriteBytesPerSecond }
@@ -409,6 +477,39 @@ public struct ProcessRow: Identifiable, Hashable, Sendable {
 }
 
 extension ProcessRow {
+    /// What a row says beside its name about where the process belongs:
+    /// "oMLX", "Claude › claude", "ollama.service". Nil when there is no
+    /// owner, and when the owner would only repeat the row's own name.
+    public var ownerLabel: String? {
+        guard let owner else { return nil }
+        var parts: [String] = []
+        if owner.name != name { parts.append(owner.name) }
+        if let via = owner.via?.name, via != name, via != owner.name { parts.append(via) }
+        return parts.isEmpty ? nil : parts.joined(separator: " › ")
+    }
+
+    /// What a table sorts the owner column by: the owner, then the master
+    /// process, with rows that have neither last under their own name.
+    public var ownerSortKey: String {
+        guard let owner else { return "\u{10FFFF}" + name }
+        return owner.name + " " + (owner.via?.name ?? "")
+    }
+
+    /// The same for a screen reader and a tooltip: "in oMLX", "in Claude,
+    /// started by claude", "started by make".
+    public var ownerSentence: String? {
+        guard let owner else { return nil }
+        let via = owner.via.map { ", started by \($0.name)" } ?? ""
+        switch owner.kind {
+        case .app: return "in \(owner.name)" + via
+        case .simulator: return "in the \(owner.name) simulator" + via
+        case .service: return "in the service \(owner.name)" + via
+        case .container: return "in the container \(owner.name)" + via
+        case .process:
+            return owner.pid.map { "started by \(owner.name) (pid \($0))" } ?? "started by \(owner.name)"
+        }
+    }
+
     /// The name a process row shows. On a server where every app is "node",
     /// the interpreter's name tells them apart no better than the pid, so a
     /// row with a command line adds the script it runs: "node

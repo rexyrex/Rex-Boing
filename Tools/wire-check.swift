@@ -56,6 +56,12 @@ struct WireCheck {
         row.gpuTimeNanoseconds = 4_123_456_789
         row.cpuPercent = 120
         row.memoryBytes = 3 << 30
+        row.parentPID = 41
+        row.owner = ProcessOwner(
+            kind: .app, name: "Terminal", pid: 30, bundlePath: "/System/Applications/Utilities/Terminal.app",
+            via: ProcessAncestor(pid: 40, name: "make"))
+        row.ancestors = [ProcessAncestor(pid: 41, name: "zsh"), ProcessAncestor(pid: 40, name: "make"),
+                         ProcessAncestor(pid: 30, name: "Terminal")]
         mac.processes.count = 512
         mac.processes.leaders = [.cpu: [row], .memory: [row]]
 
@@ -96,6 +102,27 @@ struct WireCheck {
             check(back.processes.leaders[.cpu]?.first?.cpuPercent == 120
                   && back.processes.leaders[.memory]?.first?.memoryBytes == 3 << 30,
                   "process rankings survive")
+            let owned = back.processes.leaders[.cpu]?.first
+            check(owned?.parentPID == 41 && owned?.owner?.kind == .app && owned?.owner?.name == "Terminal"
+                  && owned?.owner?.pid == 30 && owned?.owner?.via == ProcessAncestor(pid: 40, name: "make"),
+                  "a process's owner and master process survive")
+            check(owned?.owner?.bundlePath == nil, "the owner's bundle path stays on its own Mac")
+            check(owned?.ancestors == row.ancestors && owned?.ownerLabel == "Terminal › make",
+                  "its ancestors survive, and the row reads the same on the other side")
+            check(ProcessRow(wire: oldRow, pid: 43).owner == nil && ProcessRow(wire: oldRow, pid: 43).parentPID == nil
+                  && ProcessRow(wire: oldRow, pid: 43).ancestors.isEmpty,
+                  "a row from an agent that says nothing of owners has none")
+            var service = WireProcessRow()
+            service.name = "ollama"
+            service.owner = "ollama.service"
+            service.ownerKind = "service"
+            check(ProcessRow(wire: service, pid: 44).owner == ProcessOwner(kind: .service, name: "ollama.service")
+                  && ProcessRow(wire: service, pid: 44).ownerLabel == "ollama.service",
+                  "a Linux service owns its processes")
+            service.ownerKind = "pod"
+            check(ProcessRow(wire: service, pid: 44).owner?.kind == .process
+                  && ProcessRow(wire: service, pid: 44).owner?.name == "ollama.service",
+                  "an owner of a kind not known yet is still shown")
             check(back.host.isAppleSilicon && back.host.chipName == "Apple M1 Pro", "host survives")
             check(sample.gpus?.first?.vendor == "apple", "Apple silicon's GPU is Apple's")
 

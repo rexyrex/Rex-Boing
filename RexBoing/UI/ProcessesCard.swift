@@ -24,7 +24,10 @@ public enum ProcessSpan: Hashable, Identifiable, Sendable {
 /// and between right now and a trailing window.
 ///
 /// Live ranks individual processes on the newest sample — what is busy this
-/// second, with a pid to quit. The windows rank apps on the work the usage
+/// second, with a pid to quit — and each row says beside its name what the
+/// process belongs to: the app it runs under, and the master process that
+/// started it where that is not the app itself ("python3.11  oMLX",
+/// "node  Claude › claude"). The windows rank apps on the work the usage
 /// ledger accumulated, helpers folded into the app they belong to, which is
 /// what answers "what has been draining the battery all afternoon". It is one
 /// question asked over two time frames, so it is one card with one picker.
@@ -214,6 +217,17 @@ private struct ProcessRowView: View {
                         .dashFont(11)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .layoutPriority(1)
+                    // What it belongs to, in the row rather than the
+                    // tooltip: "python3.11" and "node" name nothing a person
+                    // can act on until the app beside them does.
+                    if let owner = row.ownerLabel {
+                        Text(owner)
+                            .dashFont(10)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     Spacer(minLength: 4)
                     Text(metric.format(row))
                         .metricValue(size: 11, weight: .semibold)
@@ -237,7 +251,9 @@ private struct ProcessRowView: View {
         .onHover { isHovering = $0 }
         .help(tooltip)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(row.displayName), \(metric.rawValue) \(metric.format(row))")
+        .accessibilityLabel(
+            [row.displayName, row.ownerSentence, "\(metric.rawValue) \(metric.format(row))"]
+                .compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(gpuTimeLabel ?? "")
         .contextMenu { ProcessActions(row: row) }
     }
@@ -250,6 +266,7 @@ private struct ProcessRowView: View {
     private var tooltip: String {
         var text = "\(row.name) — pid \(row.pid)"
         if row.threadCount > 0 { text += ", \(row.threadCount) threads" }
+        text += row.lineageLines
         // The read/write split and the wakeups have no column of their own on
         // this card; the tooltip is where they wait for whoever wants them.
         if row.diskBytesPerSecond > 0 {
@@ -264,6 +281,22 @@ private struct ProcessRowView: View {
             text += "\n\(command)"
         } else if let path = row.executablePath {
             text += "\n\(path)"
+        }
+        return text
+    }
+}
+
+extension ProcessRow {
+    /// Where the process belongs and what started it, as tooltip lines:
+    /// "in Claude, started by claude" and "started by: zsh ‹ claude ‹
+    /// disclaimer ‹ Claude". Empty for a process with neither.
+    var lineageLines: String {
+        var text = ""
+        if let sentence = ownerSentence { text += "\n\(sentence)" }
+        // One ancestor that is already named above adds nothing.
+        let named = [owner?.name, owner?.via?.name].compactMap { $0 }
+        if ancestors.count > 1 || ancestors.contains(where: { !named.contains($0.name) }) {
+            text += "\nstarted by: " + ancestors.map(\.name).joined(separator: " ‹ ")
         }
         return text
     }
@@ -287,6 +320,9 @@ public struct ProcessActions: View {
 
         if let command = row.commandLine, !command.isEmpty {
             Button("Copy Command Line") { copy(command) }
+        }
+        if let owner = row.owner, owner.name != row.name {
+            Button("Copy “\(owner.name)”") { copy(owner.name) }
         }
 
         if let path = row.executablePath {

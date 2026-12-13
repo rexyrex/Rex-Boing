@@ -245,6 +245,26 @@ public struct WireProcessRow: Codable, Sendable {
     public var gpu, energy, diskRead, diskWrite, wakeups: Double?
     public var gpuTimeNanoseconds: UInt64?
     public var threads: Int?
+    /// The parent's pid.
+    public var ppid: Int32?
+    /// What the process belongs to: the owner's name, its kind (`app`,
+    /// `simulator`, `service`, `container` or `process`) and, where the
+    /// owner is a running process, its pid.
+    public var owner: String?
+    public var ownerKind: String?
+    public var ownerPid: Int32?
+    /// The master process between the owner and this one.
+    public var via: String?
+    public var viaPid: Int32?
+    /// The processes it was started by, nearest first.
+    public var parents: [WireProcessAncestor]?
+
+    public init() {}
+}
+
+public struct WireProcessAncestor: Codable, Sendable {
+    public var pid: Int32?
+    public var name: String?
 
     public init() {}
 }
@@ -726,6 +746,22 @@ extension ProcessRow {
         threadCount = wire.threads ?? 0
         user = wire.user
         commandLine = wire.cmd
+        parentPID = wire.ppid
+        if let name = wire.owner, !name.isEmpty {
+            var via: ProcessAncestor?
+            if let viaName = wire.via, !viaName.isEmpty {
+                via = ProcessAncestor(pid: wire.viaPid ?? 0, name: viaName)
+            }
+            // A kind this version does not know is still an owner with a
+            // name; it is shown as a plain process would be.
+            owner = ProcessOwner(
+                kind: wire.ownerKind.flatMap(ProcessOwner.Kind.init(rawValue:)) ?? .process,
+                name: name, pid: wire.ownerPid, via: via)
+        }
+        ancestors = (wire.parents ?? []).compactMap { parent in
+            guard let name = parent.name, !name.isEmpty else { return nil }
+            return ProcessAncestor(pid: parent.pid ?? 0, name: name)
+        }
     }
 }
 
@@ -980,6 +1016,22 @@ extension Snapshot {
                 wire.diskWrite = row.diskWriteBytesPerSecond
                 wire.wakeups = row.wakeupsPerSecond
                 wire.threads = row.threadCount
+                wire.ppid = row.parentPID
+                if let owner = row.owner {
+                    wire.owner = owner.name
+                    wire.ownerKind = owner.kind.rawValue
+                    wire.ownerPid = owner.pid
+                    wire.via = owner.via?.name
+                    wire.viaPid = owner.via?.pid
+                }
+                if !row.ancestors.isEmpty {
+                    wire.parents = row.ancestors.map { ancestor in
+                        var parent = WireProcessAncestor()
+                        parent.pid = ancestor.pid
+                        parent.name = ancestor.name
+                        return parent
+                    }
+                }
                 return wire
             }
             var rank: [String: [Int32]] = [:]

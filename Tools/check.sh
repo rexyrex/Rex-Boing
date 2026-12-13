@@ -21,6 +21,9 @@
 #            real process sampler, then micro-benchmarks
 #   metrics  every sampler against this machine: availability, finiteness,
 #            ranges and related counts (readings differ per Mac by design)
+#   lineage  what a process row says it belongs to, against synthetic process
+#            trees: a script under an app's session, an XPC service, a
+#            simulator's processes, a build in a terminal, an SSH session
 #   wire     snapshots survive the Rex Boing Remote wire format both ways,
 #            and a Linux agent's sample decodes into the cards' model
 #   mcp      the MCP server's protocol against scripted messages, every
@@ -36,7 +39,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PURE=(visual ink readout clock power wire mcp update)
+PURE=(visual ink readout clock power lineage wire mcp update)
 LIVE=(ledger metrics engine)
 
 if [ $# -eq 0 ]; then
@@ -44,7 +47,7 @@ if [ $# -eq 0 ]; then
 elif [ "$1" = "--pure" ]; then
     CHECKS=("${PURE[@]}")
 elif [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    sed -n '2,35p' "$0"
+    sed -n '2,38p' "$0"
     exit 0
 else
     CHECKS=("$@")
@@ -77,11 +80,15 @@ sources_for() {
                  RexBoing/Metrics/Samplers/IOReportSampler.swift ;;
         ledger)
             echo RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift RexBoing/Metrics/Format.swift \
-                 RexBoing/Metrics/UsageLedger.swift \
+                 RexBoing/Metrics/UsageLedger.swift RexBoing/Metrics/ProcessLineage.swift \
                  RexBoing/Metrics/Samplers/ProcessSampler.swift ;;
         metrics)
             echo RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift RexBoing/Metrics/Format.swift \
-                 RexBoing/Metrics/UsageLedger.swift RexBoing/Metrics/Samplers/*.swift ;;
+                 RexBoing/Metrics/UsageLedger.swift RexBoing/Metrics/ProcessLineage.swift \
+                 RexBoing/Metrics/Samplers/*.swift ;;
+        lineage)
+            echo RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift \
+                 RexBoing/Metrics/Format.swift RexBoing/Metrics/ProcessLineage.swift ;;
         wire)
             echo RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift \
                  RexBoing/Metrics/Format.swift ;;

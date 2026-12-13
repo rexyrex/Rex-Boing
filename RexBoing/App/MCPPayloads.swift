@@ -351,6 +351,22 @@ enum MCPPayload {
         return name.isEmpty ? nil : String(name)
     }
 
+    /// What a process runs under, found through the processes that started
+    /// it: the app, simulator or master process, and the master process
+    /// between where there is one. `app` beside it is only where the
+    /// executable lives, and the two differ for a script an app's session
+    /// runs out of Homebrew.
+    static func owner(of row: ProcessRow) -> JSONValue? {
+        guard let owner = row.owner else { return nil }
+        var object = JSONObject()
+        object["kind"] = .string(owner.kind.rawValue)
+        object["name"] = .string(owner.name)
+        object["pid"] = owner.pid.map { .int(Int($0)) }
+        object["via"] = owner.via.map { .string($0.name) }
+        object["viaPid"] = owner.via.map { .int(Int($0.pid)) }
+        return object.value
+    }
+
     /// `gpuAttribution` is the table's: without it no process has a GPU
     /// share to report, and a 0 on every row would read as a measured idle.
     static func row(_ row: ProcessRow, gpuAttribution: Bool) -> JSONValue {
@@ -358,6 +374,11 @@ enum MCPPayload {
         object["pid"] = .int(Int(row.pid))
         object["name"] = .string(row.name)
         object["app"] = owningApp(of: row.executablePath).map(JSONValue.string)
+        object["owner"] = owner(of: row)
+        object["parentPid"] = row.parentPID.map { .int(Int($0)) }
+        if !row.ancestors.isEmpty {
+            object["startedBy"] = .array(row.ancestors.map { .string($0.name) })
+        }
         object["bundleIdentifier"] = nonEmpty(row.bundleIdentifier)
         object["executablePath"] = nonEmpty(row.executablePath)
         if row.startTime > 0 {
@@ -643,6 +664,7 @@ enum MCPPayload {
             entry["pid"] = .int(Int(tally.row.pid))
             entry["name"] = .string(tally.row.name)
             entry["app"] = owningApp(of: tally.row.executablePath).map(JSONValue.string)
+            entry["owner"] = owner(of: tally.row)
             entry["bundleIdentifier"] = nonEmpty(tally.row.bundleIdentifier)
             entry["tablesPlaced"] = .int(tally.tables)
             entry["mean" + suffix] = .number(tally.sum / seconds, decimals)
