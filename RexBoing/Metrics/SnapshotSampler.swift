@@ -47,6 +47,13 @@ public final class SnapshotSampler: @unchecked Sendable {
     /// the same queue.
     let usageLedger = UsageLedger()
 
+    /// Whether process samples are filed in `usageLedger`. On for the app,
+    /// whose usage window and `get_app_usage` read it. A client that never
+    /// asks the ledger anything (Rex Boing Remote's agent keeps its own
+    /// history) turns it off before the first tick and saves the day of
+    /// per-minute buckets it would otherwise hold, about 30 MB.
+    public var recordsUsageLedger = true
+
     /// Mirrored onto the sampler queue by the engine; never read from main.
     /// Detailed cards and live process consumers are separate: the process
     /// inspector needs a fresh table, but it does not need a 190-sensor thermal
@@ -320,7 +327,7 @@ public final class SnapshotSampler: @unchecked Sendable {
             interval: max(0.1, elapsed),
             discardCounterDeltas: !plausibleWindow)
         cachedProcesses = sampled.metrics
-        if plausibleWindow {
+        if plausibleWindow && recordsUsageLedger {
             // Implausible windows never reach the ledger — their absence is
             // what its coverage figure reports. Recorded here, at the only
             // place fresh tables are made, so the out-of-band refresh the
