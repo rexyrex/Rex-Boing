@@ -277,8 +277,11 @@ extension JSONValue {
 /// windows as seconds or short durations (`90s`, `15m`, `6h`, `1h30m`), and
 /// moments as ISO 8601 or as how long ago (`15m`).
 enum MCPTime {
-    // `ISO8601DateFormatter` is documented thread-safe; it is only not
-    // `Sendable`-annotated. The time zone follows the system's as it changes.
+    // The bridge answers calls side by side and the app formats on the main
+    // thread, and `ISO8601DateFormatter` is not documented as safe to use from
+    // several threads at once (nor `Sendable`), so every use holds `lock`.
+    // The time zone follows the system's as it changes.
+    private static let lock = NSLock()
     nonisolated(unsafe) private static let writer: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = .autoupdatingCurrent
@@ -304,7 +307,9 @@ enum MCPTime {
     }()
 
     static func iso(_ date: Date) -> String {
-        writer.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        return writer.string(from: date)
     }
 
     static func parseISO(_ text: String) -> Date? {
@@ -322,6 +327,8 @@ enum MCPTime {
            characters.count == 16 || "Z+-".contains(characters[16]) {
             text.insert(contentsOf: ":00", at: text.index(text.startIndex, offsetBy: 16))
         }
+        lock.lock()
+        defer { lock.unlock() }
         for reader in readers {
             if let date = reader.date(from: text) { return date }
         }
