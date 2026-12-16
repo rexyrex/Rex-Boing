@@ -24,6 +24,7 @@ public final class VisualCanvas: NSObject, @preconcurrency CALayerDelegate {
     public var time: Double = 0
     public var load: Double = 0
     public var color: NSColor = .labelColor
+    private var motion = Visualizer.Motion()
 
     public override init() {
         super.init()
@@ -43,10 +44,11 @@ public final class VisualCanvas: NSObject, @preconcurrency CALayerDelegate {
             context.translateBy(x: 0, y: layer.bounds.height)
             context.scaleBy(x: 1, y: -1)
         }
+        motion.advance(visual, time: time, load: load)
         visual.draw(
             in: context,
             rect: CGRect(origin: .zero, size: layer.bounds.size),
-            time: time, load: load, color: color)
+            time: time, load: load, color: color, motion: motion)
     }
 
     /// Suppresses implicit animation on every property of the layer. A

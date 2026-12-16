@@ -14,10 +14,9 @@ import AppKit
 /// travel, rotation, squash — because at nineteen points limb motion alone
 /// is a rumour.
 ///
-/// Every visualiser here is a pure function of `(time, load)`. No accumulated
-/// state, no random numbers — which means a frame can be reproduced exactly,
-/// off screen, in a test or a preview, and the same code that draws the menu
-/// bar draws the figures in the README.
+/// A still is a pure function of time and load. Live frames also take the
+/// current motion sample, so a new load can change the pace without
+/// switching out a jump in progress. The same inputs reproduce any frame.
 public enum Visualizer: String, CaseIterable, Identifiable, Sendable, Codable {
     /// A chibi tyrannosaur at a gallop, ground streaming past.
     case rex
@@ -91,7 +90,7 @@ public enum Visualizer: String, CaseIterable, Identifiable, Sendable, Codable {
         case .rex: return "A tyrannosaur at a gallop. A lazy trot at rest; a flat-out, worried sprint under load."
         case .disco: return "The same tyrannosaur pointing up on the beat, down on the off-beat. The tempo is the machine's."
         case .boing: return "The same tyrannosaur jumping around — higher and faster with load, backflips past two-thirds."
-        case .dash: return "The same tyrannosaur with the zoomies: full-width sprints, skidding into the turns."
+        case .dash: return "The same tyrannosaur with the zoomies: a sprint, a planted pivot, and a dash back."
         case .stomp: return "The same tyrannosaur gone kaiju. Every footfall lands a shockwave; past two-thirds load it roars."
         case .chomp: return "The same tyrannosaur chasing a fly, leaping and snapping. The fly gets bolder with load."
         case .roll: return "The same tyrannosaur revving up and rolling the bar as a ball. Longer rev, harder launch with load."
@@ -99,7 +98,7 @@ public enum Visualizer: String, CaseIterable, Identifiable, Sendable, Codable {
         case .skip: return "The same tyrannosaur skipping rope, the rope whipping right round it every hop. Double-unders past two-thirds load."
         case .bungee: return "The same tyrannosaur on a bungee cord, booping the floor with its nose on every bounce. A full twist on the recoil past two-thirds load."
         case .achoo: return "The same tyrannosaur winding up a sneeze and letting it go. A bigger sneeze with load: it skids the rex backwards, then flips it."
-        case .shred: return "The same tyrannosaur on a skateboard — push, ollie, kick-turn and back. Past two-thirds load the ollie spins the deck a whole turn."
+        case .shred: return "The same tyrannosaur on a skateboard — push, ollie, catch and pivot. Past two-thirds load the ollie spins the deck a whole turn."
         case .dragon: return "The same tyrannosaur with wings: a long glide, one hard downstroke. Under load the glide turns into a fire run."
         case .ninja: return "The same tyrannosaur with a headband and a blade: wind up, lunge, strike. Past two-thirds load it leaves the ground for a whirlwind slash."
         case .surf: return "The same tyrannosaur riding a swell — bottom turn, spray off the lip. Bigger waves with load, and past two-thirds an air with a full rotation."
@@ -206,6 +205,63 @@ public enum Visualizer: String, CaseIterable, Identifiable, Sendable, Codable {
     /// 0.06 window, eyes open across the cast.
     public static let restingTime = 0.40
 
+    /// The last choice at a safe point in this move. Each visible character
+    /// owns its own clock so two pinned hosts never share a trick decision.
+    /// Drawing a still needs no history and uses the supplied load directly.
+    public struct Motion {
+        private var character: Visualizer?
+        private var lastTime = 0.0
+        private(set) var trick = false
+        private(set) var ground = 0.0
+
+        public init() {}
+
+        public mutating func advance(_ visual: Visualizer, time: Double, load: Double) {
+            let phase = visual.commitPhase
+            let delta = time - lastTime
+            let reset = visual != character || delta < 0 || delta > 1
+                || (delta == 0 && time == Visualizer.restingTime)
+            if reset || floor(time - phase) != floor(lastTime - phase) {
+                trick = load >= visual.trickThreshold
+            }
+            if visual == .rex {
+                let speed = visual.groundSpeed(clamp01(load))
+                ground = reset ? fract(time * speed) : fract(ground + delta * speed)
+            }
+            lastTime = time
+            character = visual
+        }
+    }
+
+    // The rope must start its extra turn at the top, the skateboard
+    // on release, the bungee on recoil. Never start or cancel a spin midair.
+    private var commitPhase: Double {
+        switch self {
+        case .boing: return 0.15
+        case .shred: return 0.30
+        case .rocket: return 0.24
+        case .bungee: return 0.55
+        case .achoo: return 0.54
+        case .ninja: return 0.33
+        case .surf: return 0.35
+        default: return 0
+        }
+    }
+
+    private var trickThreshold: Double {
+        switch self {
+        case .rocket, .bungee: return 0.71
+        case .achoo: return 0.75
+        default: return 0.70
+        }
+    }
+
+    private func groundSpeed(_ energy: Double) -> Double {
+        let reach = 0.117 + 0.078 * energy
+        let stance = 0.51 - 0.148 * energy
+        return 2 * reach * 1.28 * 1.16 / (stance * (36.0 / 22))
+    }
+
     // MARK: - Drawing
 
     /// Renders one instant.
@@ -224,15 +280,18 @@ public enum Visualizer: String, CaseIterable, Identifiable, Sendable, Codable {
     ///     the caller changes the pace without the drawing knowing about load.
     ///   - load: 0...1, already smoothed. Shapes amplitude and density.
     ///   - rect: destination rectangle, in points.
+    ///   - motion: a live track advanced to this frame. Omit for stills and fixed loads.
     ///   - color: ink, expected fully opaque. Depth is expressed as alpha
     ///     *within* the drawing, and the label colour's own transparency is
     ///     applied to the layer, so translucent parts stay translucent against
     ///     each other rather than compounding at every crossing.
     public func draw(
-        in context: CGContext, rect: NSRect, time: Double, load: Double, color: NSColor
+        in context: CGContext, rect: NSRect, time: Double, load: Double, color: NSColor, motion: Motion? = nil
     ) {
         let energy = min(1, max(0, load))
-        let pen = Pen(context: context, color: color, rect: rect)
+        var pen = Pen(context: context, color: color, rect: rect)
+        pen.trick = (motion?.trick ?? (energy >= trickThreshold)) ? 1 : 0
+        pen.groundOffset = motion?.ground
 
         context.saveGState()
         defer { context.restoreGState() }
@@ -244,7 +303,7 @@ public enum Visualizer: String, CaseIterable, Identifiable, Sendable, Codable {
         case .rex: drawRex(time: time, energy: energy, pen: pen)
         case .disco: drawDisco(time: time, energy: energy, pen: pen)
         case .boing: drawBoing(time: time, energy: energy, pen: pen)
-        case .dash: drawDash(time: time, energy: energy, pen: pen)
+        case .dash, .shred: drawTraveller(time: time, energy: energy, pen: pen)
         case .stomp: drawStomp(time: time, energy: energy, pen: pen)
         case .chomp: drawChomp(time: time, energy: energy, pen: pen)
         case .roll: drawRoll(time: time, energy: energy, pen: pen)
@@ -252,7 +311,6 @@ public enum Visualizer: String, CaseIterable, Identifiable, Sendable, Codable {
         case .skip: drawSkip(time: time, energy: energy, pen: pen)
         case .bungee: drawBungee(time: time, energy: energy, pen: pen)
         case .achoo: drawAchoo(time: time, energy: energy, pen: pen)
-        case .shred: drawShred(time: time, energy: energy, pen: pen)
         case .dragon: drawDragon(time: time, energy: energy, pen: pen)
         case .ninja: drawNinja(time: time, energy: energy, pen: pen)
         case .surf: drawSurf(time: time, energy: energy, pen: pen)
@@ -271,7 +329,9 @@ public enum Visualizer: String, CaseIterable, Identifiable, Sendable, Codable {
 /// colour from four floats allocates nothing.
 private struct Pen {
     let context: CGContext
-    let rect: NSRect
+    var rect: NSRect
+    var trick = 0.0
+    var groundOffset: Double?
     private let red: CGFloat
     private let green: CGFloat
     private let blue: CGFloat
@@ -430,7 +490,7 @@ private func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a)
 
 // MARK: - Rex shared parts
 
-// The four rexes are one body in four temperaments, so the parts are shared:
+// The rexes are one body in four temperaments, so the parts are shared:
 // a pose is a set of numbers, not a new drawing. Everything below is still a
 // pure function of its arguments — the blink and the sweat run on the same
 // deterministic clock as the swells and the bobs.
@@ -442,8 +502,10 @@ private func smoothstep(_ t: Double) -> Double { t * t * (3 - 2 * t) }
 /// The eye's height factor: open almost always, one quick squeeze on a
 /// deterministic schedule, so any frame still reproduces exactly.
 private func blinkFactor(time: Double, speed: Double) -> Double {
-    let bp = fract(time * speed)
-    return bp < 0.06 ? max(0.08, 1 - sin(.pi * bp / 0.06)) : 1
+    let clock = time * speed
+    let bp = fract(clock)
+    let second = Int(floor(clock)) % 3 == 2 ? pulse(bp, 0.086, 0.119) : 0
+    return max(0.10, 1 - max(pulse(bp, 0, 0.036), second))
 }
 
 /// Rotates a units-of-height offset and lands it around a centre point.
@@ -484,30 +546,16 @@ private func rexGround(_ pen: Pen, time: Double, gy: Double, speed: Double) {
 /// scene units instead of being magnified off the ends of the box. The
 /// factor is per-character: how much headroom each has depends on how high
 /// it bounces or jumps.
-private func rexZoom(_ pen: Pen, aboutX x: Double, groundY gy: Double, factor z: Double) {
+private func rexZoom(_ pen: Pen, aboutX x: Double, groundY gy: Double, factor z: Double, clampTravel: Bool = true) {
     // Keep travelling bodies inside the wider slot at their turnarounds.
     // Effects may trail out, but the tail and muzzle need breathing room.
     let horizontalScale = z * 1.16
     let margin = Double(pen.rect.height) * horizontalScale
-    let anchor = min(Double(pen.rect.width) - 0.37 * margin, max(0.46 * margin, x))
+    let anchor = clampTravel ? min(Double(pen.rect.width) - 0.37 * margin, max(0.46 * margin, x)) : x
     pen.context.translateBy(x: anchor, y: gy)
     // Broader shoulders and tail make the silhouette readable at menu bar size.
     pen.context.scaleBy(x: z * 1.16, y: z * 1.03)
     pen.context.translateBy(x: -x, y: -gy)
-}
-
-/// Turns the character to face the other way without a snap.
-///
-/// Every traveller mirrors at the ends of the bar, and a mirror is an
-/// instant: one frame facing right, the next facing left. Scaling the
-/// figure flat about its own x through the wrap — down to a sliver, seen
-/// end-on — puts the flip where it cannot be seen, which is how a
-/// turn-around is drawn in two dimensions. Applied after `rexZoom`, so the
-/// scene furniture stays put and only the body turns.
-private func rexTurn(_ pen: Pen, aboutX x: Double, width: Double) {
-    pen.context.translateBy(x: x, y: 0)
-    pen.context.scaleBy(x: max(0.12, min(1, width)), y: 1)
-    pen.context.translateBy(x: -x, y: 0)
 }
 
 /// How far into the turn a crossing is: 1 at the wrap, 0 away from it.
@@ -544,14 +592,14 @@ private func rexHead(
     pen.punch(at: pt(0.022, -0.022), rx: 0.023, ry: 0.022 * blink, rotation: rotation)
     pen.punch(at: pt(0.124, -0.015), rx: 0.009, ry: 0.008, rotation: rotation)
     if mouth > 0.03 {
-        pen.punch(at: pt(0.100, 0.056), rx: 0.032 * mouth, ry: 0.020 * mouth, rotation: rotation)
+        pen.punch(at: pt(0.098, 0.043), rx: 0.032 * mouth, ry: 0.020 * mouth, rotation: rotation)
     } else if grin > 0.03 {
         pen.punchStroke(
-            [pt(0.068, 0.052), pt(0.096, 0.061), pt(0.124, 0.049)], width: 0.013)
+            [pt(0.063, 0.039), pt(0.092, 0.049), pt(0.122, 0.036)], width: 0.013)
     }
 }
 
-/// The tail: two tapering segments with independent wag offsets, so it can
+/// The tail: a tapered curve with independent wag offsets, so it can
 /// lag whatever the body is doing.
 private func rexTail(
     _ pen: Pen, base: CGPoint, wag1: Double, wag2: Double, mirror: Double, alpha: Double
@@ -559,12 +607,13 @@ private func rexTail(
     let h = Double(pen.rect.height)
     let t1 = CGPoint(x: base.x - mirror * 0.110 * h, y: base.y - 0.042 * h + wag1)
     let t2 = CGPoint(x: t1.x - mirror * 0.095 * h, y: t1.y - 0.042 * h + wag2)
-    pen.stroke([base, t1], width: 0.078, alpha: alpha)
-    pen.stroke([t1, t2], width: 0.042, alpha: alpha)
+    let root = CGPoint(x: base.x + mirror * 0.047 * h, y: base.y + 0.012 * h)
+    let bend = CGPoint(x: t1.x - mirror * 0.044 * h, y: t1.y + 0.004 * h)
+    pen.sweep(root, base, bend, t2, alpha: alpha)
 }
 
 /// An arm: shoulder, elbow, hand, and a little fist. Three inches long.
-private func rexArm(_ pen: Pen, shoulder: CGPoint, elbow: CGPoint, hand: CGPoint, alpha: Double) {
+private func rexArm(_ pen: Pen, shoulder: CGPoint, elbow: CGPoint, hand: CGPoint, alpha: Double = 1) {
     pen.stroke([shoulder, elbow, hand], width: 0.032, alpha: alpha)
     pen.dot(at: hand, radius: 0.018, alpha: alpha)
 }
@@ -583,109 +632,129 @@ private func rexPlantLeg(
         width: 0.050, alpha: alpha)
 }
 
+// MARK: - Articulated poses
+
+private func ease(_ t: Double, _ start: Double, _ end: Double) -> Double {
+    smoothstep(clamp01((t - start) / (end - start)))
+}
+
+private func pulse(_ t: Double, _ start: Double, _ end: Double) -> Double {
+    guard t > start, t < end else { return 0 }
+    return sin(.pi * (t - start) / (end - start))
+}
+
+private func offset(_ p: CGPoint, _ x: Double, _ y: Double, _ r: Double = 0) -> CGPoint {
+    spun(x, y, by: r, around: p, unit: 1)
+}
+
+private extension Pen {
+    // Use the box height as a unit for the articulated poses. The caller's
+    // save/restore encloses the whole scene, including the y-down transform.
+    func normalized() -> Pen {
+        context.translateBy(x: 0, y: rect.height)
+        context.scaleBy(x: rect.height, y: -rect.height)
+        var copy = self
+        copy.rect = CGRect(x: 0, y: 0, width: rect.width / rect.height, height: 1)
+        return copy
+    }
+
+    /// A continuous taper with a delayed tip. Unlike two straight strokes,
+    /// the curve can fold toward the body without a hinge in the middle.
+    func sweep(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint, alpha: Double = 1) {
+        // A pair of cubic curves follows the normal to the control polygon.
+        func normal(_ p: CGPoint, _ q: CGPoint, _ r: Double) -> CGPoint {
+            let dx = q.x - p.x, dy = q.y - p.y
+            let k = r * unit / max(0.0001, hypot(dx, dy))
+            return CGPoint(x: -dy * k, y: dx * k)
+        }
+        let n0 = normal(a, b, 0.051), n1 = normal(a, c, 0.043)
+        let n2 = normal(b, d, 0.025), n3 = normal(c, d, 0.009)
+        func edge(_ p: CGPoint, _ n: CGPoint, _ sign: Double) -> CGPoint {
+            CGPoint(x: p.x + sign * n.x, y: p.y + sign * n.y)
+        }
+        context.setFillColor(red: red, green: green, blue: blue, alpha: base * alpha)
+        context.move(to: edge(a, n0, 1))
+        context.addCurve(to: edge(d, n3, 1), control1: edge(b, n1, 1), control2: edge(c, n2, 1))
+        context.addLine(to: edge(d, n3, -1))
+        context.addCurve(to: edge(a, n0, -1), control1: edge(c, n2, -1), control2: edge(b, n1, -1))
+        context.closePath()
+        context.fillPath()
+        dot(at: d, radius: 0.009, alpha: alpha)
+    }
+
+    func dust(at x: Double, age: Double, strength: Double, direction: Double = 0) {
+        guard age > 0, age < 1 else { return }
+        for side in [-1.0, 1.0] where direction == 0 || direction == side {
+            let a = (1 - age) * strength
+            let p = CGPoint(x: x + side * (0.10 + 0.18 * age * (2 - age)),
+                            y: 0.825 - 0.08 * sin(.pi * age))
+            stroke([p, offset(p, side * 0.036 * (1 - age), -0.025)], width: 0.031, alpha: 0.63 * a)
+            dot(at: offset(p, side * 0.055, 0.053), radius: 0.016, alpha: 0.55 * a)
+        }
+    }
+}
+
 // MARK: - Rex
 
 private extension Visualizer {
-    /// The runner as a gallop. At nineteen points the bounce IS the
-    /// animation — the whole body rises and falls a tenth of the box every
-    /// stride — with stretched strides and a streaming ground backing it up.
-    func drawRex(time: Double, energy: Double, pen: Pen) {
-        // The characters were tuned y-down — ground along the bottom edge —
-        // in the canvas prototypes; flipping the context once beats negating
-        // every coordinate. The caller's save/restore unwinds it.
-        pen.context.translateBy(x: 0, y: pen.rect.height)
-        pen.context.scaleBy(x: 1, y: -1)
+    /// The stance foot has exactly the belt's velocity. The other leg folds
+    /// for recovery, with a short airborne phase only at a running pace.
+    func drawRex(time: Double, energy e: Double, pen source: Pen) {
+        let pen = source.normalized()
+        let w = pen.rect.width, gy = 0.87
+        let reach = 0.117 + 0.078 * e, stance = 0.51 - 0.148 * e
+        rexGround(pen, time: pen.groundOffset ?? (time * groundSpeed(e)), gy: gy + 0.02, speed: 1)
 
-        let w = Double(pen.rect.width), h = Double(pen.rect.height)
-        let gy = 0.87 * h
-        rexGround(pen, time: time, gy: gy + 0.02 * h, speed: 0.85)
-        rexZoom(pen, aboutX: 0.42 * w, groundY: gy, factor: 1.28)
+        let step = 2 * Double.pi * fract(2 * time)
+        let cycle = 2 * Double.pi * time
+        let low = 0.5 + 0.5 * cos(step - 1.70), air = 1 - low
+        let cx = 0.47 * w
+        let x = cx + 0.023 * sin(step - 2.32)
+        let y = 0.614 - (0.053 + 0.05 * e) * air
+        let body = CGPoint(x: x, y: y)
+        let lean = 0.09 + 0.26 * e + 0.044 * sin(step)
+        func p(_ a: Double, _ b: Double) -> CGPoint { offset(body, a, b, lean) }
+        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.28, clampTravel: false)
+        rexShadow(pen, cx: x + 0.02, gy: gy, width: 0.185 - 0.062 * air, alpha: 0.19 - 0.081 * air)
+        let wag = 0.056 + 0.031 * e
+        pen.sweep(p(-0.083, 0.008), p(-0.23, 0.04 + 0.028 * sin(cycle)),
+                  offset(body, -0.322, -0.071 + wag * sin(cycle - 0.48)),
+                  offset(body, -0.418, -0.148 + wag * 0.93 * sin(cycle - 1.48)))
 
-        let P = 2 * .pi * time                     // one cycle = one stride
-        let air = pow(max(0, sin(P + 0.3)), 0.8)
-        // The stance half of the stride, for the body to squash onto — a
-        // gallop's bounce is a body being compressed and released, not a
-        // rigid shape on a sine.
-        let contact = pow(max(0, -sin(P + 0.3)), 1.3)
-        // Slightly shallower than before the zoom, deeper after it: the
-        // bounce is scaled with the body, and the head has to clear the top
-        // of the box at the peak of a full-load stride.
-        let bAmp = (0.070 + 0.060 * energy) * h
-        let lean = 0.16 + 0.38 * energy + 0.06 * sin(P)
-        let body = CGPoint(x: 0.42 * w, y: 0.585 * h - bAmp * air)
-        func off(_ dx: Double, _ dy: Double) -> CGPoint {
-            spun(dx, dy, by: lean * 0.6, around: body, unit: h)
+        let hip = p(-0.041, 0.054)
+        func stride(_ phase: Double, _ alpha: Double) {
+            let k = fract(phase)
+            let roll = clamp01((k - stance) / (1 - stance))
+            let lift = sin(.pi * roll)
+            let dx = k < stance ? reach * (1 - 2 * k / stance)
+                : reach * (2 * smoothstep(roll) - 1) - 0.048 * sin(2 * .pi * roll)
+            let foot = CGPoint(x: cx - 0.021 + dx, y: gy - 0.02 - lift * (0.123 + 0.042 * e))
+            let knee = CGPoint(x: lerp(hip.x, foot.x, 0.48) + 0.048 + 0.035 * lift + 0.024 * low,
+                               y: lerp(hip.y, foot.y, 0.48) - 0.053 * lift)
+            pen.stroke([hip, knee, foot], width: 0.063, alpha: alpha)
+            let toe = offset(foot, 0.055, 0.002, 0.77 * lift * cos(.pi * roll))
+            pen.stroke([foot, toe], width: 0.047, alpha: alpha)
         }
+        stride(time + 0.5, 0.65)
+        pen.fillEllipse(at: body, rx: 0.168 * (1 + 0.078 * low), ry: 0.122 * (1 - 0.085 * low),
+                        rotation: lean, alpha: 1)
+        stride(time, 1)
 
-        rexShadow(
-            pen, cx: body.x + 0.02 * h, gy: gy,
-            width: 0.165 - 0.055 * air, alpha: 0.16 * (1 - 0.45 * air))
-
-        let hip = off(-0.048, 0.078)
-        let strideScale = 1.00 + 0.55 * energy
-        func leg(_ phase: Double, _ alpha: Double) {
-            let lift = max(0, sin(phase))
-            // Negative cosine keeps the gait honest: grounded feet drive
-            // backwards, airborne feet swing forwards. And feet reach for the
-            // ground but travel with the body when it is airborne — a stance
-            // leg has a length, and the flight phase is the point of a gallop.
-            let fx = hip.x - 0.135 * h * cos(phase) * strideScale + 0.018 * h
-            let fy = min(gy, hip.y + 0.185 * h) - lift * 0.145 * h
-            let knee = CGPoint(
-                x: (hip.x + fx) / 2 + (0.050 + 0.020 * lift) * h,
-                y: (hip.y + fy) / 2)
-            pen.stroke([hip, knee, CGPoint(x: fx, y: fy)], width: 0.062, alpha: alpha)
-            pen.stroke(
-                [CGPoint(x: fx, y: fy), CGPoint(x: fx + 0.044 * h, y: fy - 0.005 * h)],
-                width: 0.050, alpha: alpha)
-        }
-        // The far leg is dimmed only slightly: enough to sit behind the body,
-        // not so much that it goes missing against the menu bar.
-        leg(P + .pi, 0.85)
-
-        rexTail(
-            pen, base: off(-0.140, -0.005),
-            wag1: 0.030 * h * sin(P + 1.6), wag2: 0.072 * h * sin(P + 2.1),
-            mirror: 1, alpha: 1)
-
-        pen.fillEllipse(
-            at: body, rx: 0.165 * (1 + 0.06 * contact - 0.03 * air),
-            ry: 0.120 * (1 - 0.07 * contact + 0.04 * air),
-            rotation: lean * 0.6, alpha: 1)
-        leg(P, 1)
-
-        let arm0 = off(0.098, 0.014)
-        rexArm(
-            pen, shoulder: arm0,
-            elbow: CGPoint(x: arm0.x + 0.034 * h, y: arm0.y + 0.028 * h),
-            hand: CGPoint(
-                x: arm0.x + 0.064 * h,
-                y: arm0.y - 0.012 * h + 0.030 * h * sin(P + 1.4)),
-            alpha: 1)
-
-        var head = off(0.118, -0.185)
-        head.y += 0.042 * h * max(0, sin(P - 0.6))          // follow-through lag
-        pen.fill([
-            off(0.050, -0.060), off(0.135, -0.125),
-            CGPoint(x: head.x - 0.02 * h, y: head.y + 0.06 * h),
-            CGPoint(x: head.x - 0.085 * h, y: head.y + 0.025 * h),
-        ], alpha: 1)
-        let pant = clamp01((energy - 0.55) * 3) * (0.6 + 0.4 * sin(2 * P))
-        rexHead(
-            pen, at: head, rotation: lean * 0.6 + 0.08,
-            blink: blinkFactor(time: time, speed: 0.17), mouth: pant)
-
-        // Effort, made visible: sweat past seventy percent.
-        let sweatGate = clamp01((energy - 0.70) / 0.30)
-        if sweatGate > 0.01 {
-            for k in 0..<2 {
-                let dp = fract(time * 1.1 + Double(k) * 0.5)
-                let sxp = head.x + (k == 0 ? -1 : 0.4) * (0.05 + 0.11 * dp) * h
-                let syp = head.y - (0.09 + 0.06 * dp - 0.11 * dp * dp) * h
-                pen.dot(
-                    at: CGPoint(x: sxp, y: syp), radius: 0.016,
-                    alpha: (1 - dp) * 0.8 * sweatGate)
-            }
+        let lag = 0.023 * sin(step - 0.50) + 0.013 * sin(cycle - 1.13)
+        let glance = pulse(fract(time * 0.137), 0.67, 0.80) * (1 - ease(e, 0.12, 0.43))
+        let head = p(0.137 + 0.022 * e, -0.171 + lag - 0.022 * glance)
+        pen.fill([p(0.04, -0.083), p(0.123, 0.033),
+                  offset(head, 0.025, 0.031, lean), offset(head, -0.072, -0.034, lean)], alpha: 1)
+        rexHead(pen, at: head, rotation: lean * 0.56 + 0.042 - 0.23 * glance,
+                blink: blinkFactor(time: time, speed: 0.17),
+                mouth: ease(e, 0.55, 0.93) * (0.69 + 0.26 * sin(step)), grin: 1)
+        let pump = cos(cycle - 0.58)
+        rexArm(pen, shoulder: p(0.09, 0.025), elbow: p(0.147 + 0.039 * pump, 0.054),
+               hand: p(0.194 + 0.026 * pump, 0.03 - 0.028 * pump))
+        if e > 0.7 {
+            let age = fract(time + 0.36)
+            pen.dot(at: offset(head, -0.09 - 0.105 * age, -0.032 - 0.057 * sin(.pi * age)),
+                    radius: 0.019, alpha: ease(e, 0.7, 0.94) * sin(.pi * age) * 0.74)
         }
     }
 }
@@ -697,7 +766,7 @@ private extension Visualizer {
     /// tilting hard against them — under a longer point than any real
     /// tyrannosaur could manage. One cycle is an up point and a down point.
     func drawDisco(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -706,12 +775,13 @@ private extension Visualizer {
         rexGround(pen, time: time, gy: gy + 0.02 * h, speed: 0)
 
         let B = 2 * .pi * time
-        let pt = sin(B)
+        // Sharpen the accents and hold the point, then release the hips first.
+        let pt = tanh(1.65 * sin(B)) / tanh(1.65)
         let dip2 = 0.5 - 0.5 * cos(2 * B)
         let body = CGPoint(
             x: 0.45 * w + 0.080 * h * pt,
             y: 0.600 * h + 0.046 * h * dip2 * (0.8 + 0.5 * energy))
-        let rot = 0.22 * pt
+        let rot = 0.22 * pt + 0.048 * sin(B - 0.65)
         func off(_ dx: Double, _ dy: Double) -> CGPoint {
             spun(dx, dy, by: rot, around: body, unit: h)
         }
@@ -765,7 +835,7 @@ private extension Visualizer {
             mirror: 1, alpha: 1)
         pen.fillEllipse(at: body, rx: 0.165, ry: 0.120, rotation: rot, alpha: 1)
         let tapX = body.x + 0.070 * h + 0.098 * h * pt
-        let tapLift = 0.065 * h * max(0, sin(2 * B + 0.4))
+        let tapLift = (0.060 + 0.046 * energy) * h * max(0, sin(2 * B + 0.4))
         rexPlantLeg(
             pen, hip: off(0.045, 0.072), footX: tapX, footY: gy - tapLift,
             kneeOut: 0.048, mirror: 1, alpha: 1)
@@ -791,7 +861,7 @@ private extension Visualizer {
         ], alpha: 1)
         let woo = clamp01((energy - 0.75) * 4) * (0.5 + 0.5 * pt)
         rexHead(
-            pen, at: head, rotation: rot - 0.30 * pt,
+            pen, at: head, rotation: rot - 0.30 * pt - 0.11 * sin(B - 0.54),
             blink: blinkFactor(time: time, speed: 0.23), mouth: woo, grin: 1 - woo)
     }
 }
@@ -799,266 +869,195 @@ private extension Visualizer {
 // MARK: - Boing
 
 private extension Visualizer {
-    /// Jumping around: squash to anticipate, a leap that clears a third of
-    /// the box, a landing that raises dust, then over again the other way —
-    /// each landing spot is the next jump's start, so the hops chain. Past
-    /// two-thirds load the leap becomes a full backflip, eyes shut.
-    func drawBoing(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
-        pen.context.translateBy(x: 0, y: pen.rect.height)
-        pen.context.scaleBy(x: 1, y: -1)
-
-        let w = Double(pen.rect.width), h = Double(pen.rect.height)
-        let gy = 0.87 * h
-        rexGround(pen, time: time, gy: gy + 0.02 * h, speed: 0)
-
-        let cycle = time.rounded(.down)
-        let phi = time - cycle                    // one cycle = one jump
-        let dir: Double = Int(cycle) % 2 == 0 ? 1 : -1
-        let xFrom = 0.5 * w - dir * 0.150 * w
-        let xTo = 0.5 * w + dir * 0.150 * w
-        let crouchEnd = 0.20, landStart = 0.80
-        // The arc trades height for the zoomed body: what the jump lost in
-        // box-fractions the bigger character gives back in points, and the
-        // ceiling is set where the head still clears the top of the box at
-        // the apex of an unflipped hop.
-        let jumpH = (0.14 + 0.08 * energy) * h
-        // A narrow gate: in steady state the flip is cleanly off or on, and
-        // the smoothed load glides through the partial-rotation band in under
-        // a second on its way between them.
-        let flipGate = clamp01((energy - 0.62) / 0.16)
-        // The rotation itself is always a whole number of turns. A machine
-        // *parked* mid-band — a steady 70% encode — holds a partial gate
-        // indefinitely, and a partial turn lands the rex upside-down and
-        // snaps it upright on every touchdown. The gate still blends the
-        // stretch and the tilt; only the spin quantises.
-        let flips = flipGate.rounded()
-
-        var x = xFrom, by = 0.615 * h
-        var sx = 1.0, sy = 1.0, rot = 0.0, airArc = 0.0
-        if phi < crouchEnd {                       // anticipation
-            let c = sin(.pi * (phi / crouchEnd))
-            by = 0.615 * h + 0.055 * h * c
-            sy = 1 - 0.30 * c; sx = 1 + 0.26 * c
-        } else if phi < landStart {                // flight
-            let t = (phi - crouchEnd) / (landStart - crouchEnd)
-            airArc = sin(.pi * t)
-            x = lerp(xFrom, xTo, smoothstep(t))
-            by = 0.615 * h - jumpH * airArc
-            let vel = abs(cos(.pi * t))
-            sy = 1 + 0.20 * vel * (1 - 0.5 * flipGate); sx = 1 / sy
-            rot = dir * (0.24 * airArc * (1 - flipGate)
-                - 2 * .pi * smoothstep(t) * flips)
-        } else {                                   // landing
-            let c = sin(.pi * ((phi - landStart) / (1 - landStart)))
-            x = xTo
-            by = 0.615 * h + 0.065 * h * c
-            sy = 1 - 0.34 * c; sx = 1 + 0.30 * c
+    /// A single compression bridges landing and takeoff. The toes stay on
+    /// their marks during the squash. Once airborne the entire rig rotates.
+    func drawBoing(time: Double, energy e: Double, pen source: Pen) {
+        let pen = source.normalized()
+        let gy = 0.87, w = pen.rect.width
+        rexGround(pen, time: time, gy: gy + 0.02, speed: 0)
+        let f = fract(time), dir: Double = Int(floor(time)) % 2 == 0 ? 1 : -1
+        let u = clamp01((f - 0.15) / 0.68), arc = 4 * u * (1 - u)
+        let air = sin(.pi * u), hit = fract(f - 0.83)
+        func compress(_ k: Double) -> Double {
+            k < 0.125 ? ease(k, 0, 0.125) : 1 - ease(k, 0.125, 0.32)
         }
-        let body = CGPoint(x: x, y: by)
-        func off(_ dx: Double, _ dy: Double) -> CGPoint {
-            spun(dx, dy, by: rot, around: body, unit: h)
+        let c = compress(hit), lag = compress(fract(hit - 0.046))
+        let kick = pulse(f, 0.095, 0.28), reach = pulse(f, 0.68, 0.86)
+        let x = w * (0.5 + 0.142 * dir * (2 * lerp(u, smoothstep(u), 0.26) - 1))
+        let y = 0.613 + 0.083 * c - (0.117 + 0.034 * e + 0.007 * pen.trick) * arc
+        let body = CGPoint(x: x, y: y)
+        let tuck = pen.trick * ease(arc, 0, 0.88)
+        let rot = pen.trick > 0 ? -dir * 2 * .pi * lerp(u, smoothstep(u), 0.4)
+            : dir * (0.20 * sin(2 * .pi * u) + 0.07 * air)
+        func p(_ a: Double, _ b: Double) -> CGPoint { offset(body, a, b, rot) }
+        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.18, clampTravel: false)
+        rexShadow(pen, cx: x, gy: gy, width: 0.182 + 0.028 * c - 0.1 * arc,
+                  alpha: 0.21 - 0.135 * arc)
+        pen.dust(at: x, age: hit / 0.31, strength: 0.64 + 0.35 * e)
+
+        let tip = 0.058 * sin(2 * .pi * (f - 0.12)) + 0.05 * (lag - c)
+        let curl = pen.trick * 0.096 * ease(arc, 0.02, 0.59)
+        pen.sweep(p(-0.096, 0.008), p(-0.21, 0.034 + 0.02 * c),
+                  p(-0.315 + curl, -0.04 + tip),
+                  p(-0.36 + 1.7 * curl, -0.145 + tip * 1.2 + 0.08 * c - 0.034 * tuck))
+
+        let fold = ease(u, 0, 0.29) * (1 - ease(u, 0.68, 1))
+        func leg(_ side: Double, _ dx: Double, _ dy: Double, _ alpha: Double) {
+            let hip = p(side < 0 ? -0.052 : 0.031, 0.065)
+            let foot = p(lerp(side * 0.087, dx, fold), lerp(gy - 0.613 - 0.083 * c, dy, fold))
+            let mid = CGPoint(x: (hip.x + foot.x) / 2, y: (hip.y + foot.y) / 2)
+            let knee = offset(mid, 0.049 + 0.031 * (side < 0 ? fold : c), 0, rot)
+            pen.stroke([hip, knee, foot], width: 0.062, alpha: alpha)
+            pen.stroke([foot, offset(foot, 0.052, -0.005, rot)], width: 0.05, alpha: alpha)
         }
+        let stretch = 0.16 * kick + 0.105 * reach
+        leg(-1, -0.087 + 0.078 * fold, 0.155 - 0.038 * tuck, 0.66)
+        pen.fillEllipse(at: body, rx: 0.164 * (1 + 0.23 * c - 0.52 * stretch - 0.04 * tuck),
+                        ry: 0.122 * (1 - 0.28 * c + stretch + 0.06 * tuck), rotation: rot, alpha: 1)
+        leg(1, 0.153 - 0.03 * tuck, 0.131 - 0.025 * tuck, 1)
 
-        // The smallest zoom of the family: the jump arc and the backflip's
-        // head sweep both need the airspace above the body.
-        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.18)
-
-        rexShadow(
-            pen, cx: x, gy: gy,
-            width: 0.165 - 0.075 * airArc, alpha: 0.16 * (1 - 0.55 * airArc))
-
-        // Landing dust, kicked out to both sides.
-        if phi > landStart {
-            let dp = (phi - landStart) / (1 - landStart)
-            for side in [-1.0, 1.0] {
-                pen.dot(
-                    at: CGPoint(
-                        x: xTo + side * (0.09 + 0.13 * dp) * h,
-                        y: gy - 0.02 * h - 0.03 * h * dp),
-                    radius: 0.020 * (1 - 0.4 * dp), alpha: (1 - dp) * 0.45)
-                pen.dot(
-                    at: CGPoint(x: xTo + side * (0.05 + 0.09 * dp) * h, y: gy - 0.05 * h * dp),
-                    radius: 0.014, alpha: (1 - dp) * 0.35)
-            }
-        }
-
-        // Legs: planted and bending on the ground; in the air, knees up and
-        // feet forward. Forward, not under: a foot tucked straight under the
-        // hip is inside the belly at this size, and legs that hang straight
-        // down read as standing in mid-air rather than jumping.
-        if airArc > 0.02 {
-            let footFar = off(0.045, 0.165), footNear = off(0.110, 0.150)
-            rexPlantLeg(
-                pen, hip: off(-0.050, 0.075), footX: footFar.x, footY: footFar.y,
-                kneeOut: 0.070, mirror: 1, alpha: 0.85)
-            rexPlantLeg(
-                pen, hip: off(0.042, 0.075), footX: footNear.x, footY: footNear.y,
-                kneeOut: 0.072, mirror: 1, alpha: 1)
-        } else {
-            let bend = 0.040 + 0.030 * (1 - sy)
-            rexPlantLeg(
-                pen, hip: off(-0.050, 0.075), footX: x - 0.085 * h, footY: gy,
-                kneeOut: bend, mirror: 1, alpha: 0.85)
-            rexPlantLeg(
-                pen, hip: off(0.042, 0.075), footX: x + 0.080 * h, footY: gy,
-                kneeOut: bend + 0.008, mirror: 1, alpha: 1)
-        }
-
-        let tailW1: Double, tailW2: Double
-        if airArc > 0.02 {
-            let t = (phi - crouchEnd) / (landStart - crouchEnd)
-            tailW1 = 0.030 * h * cos(.pi * t)
-            tailW2 = -0.060 * h * airArc * dir
-        } else {
-            tailW1 = 0.030 * h * sin(2 * .pi * phi)
-            tailW2 = 0.060 * h * sin(2 * .pi * phi - 0.6)
-        }
-        rexTail(pen, base: off(-0.140, -0.005), wag1: tailW1, wag2: tailW2, mirror: 1, alpha: 1)
-
-        pen.fillEllipse(at: body, rx: 0.165 * sx, ry: 0.120 * sy, rotation: rot, alpha: 1)
-
-        // Arms: tucked on the ground, thrown up in the air. Wheee.
-        if airArc > 0.02 {
-            rexArm(pen, shoulder: off(0.095, -0.030), elbow: off(0.115, -0.075),
-                   hand: off(0.130, -0.125), alpha: 1)
-        } else {
-            let a0 = off(0.098, 0.012)
-            rexArm(
-                pen, shoulder: a0,
-                elbow: CGPoint(x: a0.x + 0.032 * h, y: a0.y + 0.026 * h),
-                hand: CGPoint(x: a0.x + 0.060 * h, y: a0.y + 0.004 * h), alpha: 1)
-        }
-
-        // The head follows through: it arrives a beat after the body on
-        // every squash, so the landing reads as weight rather than a pose.
-        let lagPhi = fract(phi - 0.05)
-        let lagSquash = lagPhi < crouchEnd
-            ? sin(.pi * (lagPhi / crouchEnd))
-            : (lagPhi > landStart ? sin(.pi * ((lagPhi - landStart) / (1 - landStart))) : 0)
-        let squash = phi < crouchEnd
-            ? sin(.pi * (phi / crouchEnd))
-            : (phi > landStart ? sin(.pi * ((phi - landStart) / (1 - landStart))) : 0)
-        let head = off(0.115, -0.182 + 0.032 * lagSquash)
-        pen.fill([
-            off(0.048, -0.058), off(0.132, -0.122),
-            spun(-0.020, 0.060, by: rot, around: head, unit: h),
-            spun(-0.085, 0.025, by: rot, around: head, unit: h),
-        ], alpha: 1)
-        let shutEyes = airArc > 0.02 ? flipGate : 0
-        let whee = airArc * (0.35 + 0.55 * energy)
-        rexHead(
-            pen, at: head, rotation: rot + 0.06 + 0.10 * lagSquash,
-            blink: blinkFactor(time: time, speed: 0.25) * (1 - 0.85 * shutEyes)
-                * (1 - 0.55 * squash),
-            mouth: whee, grin: 1 - whee)
+        let head = p(0.117 - 0.018 * tuck, -0.185 + 0.055 * lag + 0.047 * tuck + 0.018 * reach + 0.022 * kick)
+        pen.fill([p(0.022, -0.041), p(0.12, -0.029), p(0.155, -0.139 + 0.055 * lag),
+                  offset(head, -0.067, 0.012, rot)], alpha: 1)
+        let nod = 0.19 * lag - 0.1 * air + 0.085 * reach
+        rexHead(pen, at: head, rotation: rot + 0.028 + nod,
+                blink: (1 - 0.76 * lag) * (1 - 0.68 * tuck) * blinkFactor(time: time, speed: 0.25),
+                mouth: air * pen.trick * 0.86, grin: 1)
+        rexArm(pen, shoulder: p(0.104, 0.004), elbow: p(0.156, 0.026 - 0.062 * fold),
+               hand: p(0.19 - 0.026 * tuck, 0.012 - 0.09 * fold))
     }
 }
 
-// MARK: - Dash
+// MARK: - Dash and Shred
+
+/// The muzzle travels across the face, revealing the second eye as the
+/// head turns through centre. Never compress the whole rex into a stripe.
+private func turnedHead(_ pen: Pen, at head: CGPoint, facing a: Double,
+                        rotation r: Double, blink: Double, mouth: Double) {
+    let m: Double = a < 0 ? -1 : 1, k = abs(a)
+    func p(_ x: Double, _ y: Double) -> CGPoint { spun(x, y, by: r, around: head, unit: pen.rect.height) }
+    func jaw(_ x: Double, _ y: Double) -> CGPoint {
+        p(lerp((x - 0.078) * 1.1, x, k) * m, lerp(0.019 + 0.72 * y, y, k))
+    }
+    pen.fillEllipse(at: head, rx: 0.119 - 0.007 * k, ry: 0.095 - 0.005 * k, rotation: r, alpha: 1)
+    pen.fill([jaw(0.007, -0.056), jaw(0.142, -0.043), jaw(0.151, 0.027),
+              jaw(0.128, 0.071), jaw(0.01, 0.065)], alpha: 1)
+    let far = 1 - ease(k, 0.22, 0.81)
+    pen.punch(at: p(m * (0.054 - 0.032 * k), -0.025), rx: 0.023, ry: 0.022 * blink, rotation: r)
+    pen.punch(at: p(m * (-0.054 + 0.109 * k), -0.025), rx: 0.021 * far, ry: 0.022 * blink * far, rotation: r)
+    pen.punch(at: p(m * (0.031 + 0.093 * k), 0.017 - 0.032 * k), rx: 0.009, ry: 0.008, rotation: r)
+    pen.punch(at: p(-m * 0.031, 0.017), rx: 0.009 * far, ry: 0.008 * far, rotation: r)
+    if mouth > 0.03 {
+        pen.punch(at: p(0.1 * a, 0.044), rx: 0.032 * mouth, ry: 0.02 * mouth, rotation: r)
+    } else {
+        let x = 0.095 * a
+        pen.punchStroke([p(x - 0.027, 0.045), p(x, 0.054), p(x + 0.027, 0.045)], width: 0.012)
+    }
+}
 
 private extension Visualizer {
-    /// The app's name, embodied: full-width sprints back and forth, leaning
-    /// hard into the travel, speed lines behind, skidding into every turn.
-    /// The largest possible motion in the box — unmissable at any size. One
-    /// cycle is one crossing, and the rex mirrors when it turns.
-    func drawDash(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
-        pen.context.translateBy(x: 0, y: pen.rect.height)
-        pen.context.scaleBy(x: 1, y: -1)
+    /// Both travellers plant, brake, turn face-on and push away. The tail
+    /// follows a fraction of a beat later than the face.
+    func drawTraveller(time: Double, energy e: Double, pen source: Pen) {
+        let pen = source.normalized()
+        let board = self == .shred
+        let gy = 0.87, w = pen.rect.width, f = fract(time)
+        rexGround(pen, time: time, gy: gy + 0.02, speed: 0)
+        func direction(_ t: Double) -> Double { Int(floor(t)) % 2 == 0 ? 1 : -1 }
+        let m = direction(time), speed = sin(.pi * f)
+        let front = turnWindow(f, span: 0.168), facing = m * (1 - front)
+        let brake = turnWindow(fract(f + 0.048), span: 0.18)
+        let restart = pulse(f, 0.014, 0.21)
+        let x = w * (0.5 - m * (board ? 0.178 : 0.19) * cos(.pi * f))
+        let beat = 4 * Double.pi * f, lift = (0.5 - 0.5 * cos(beat)) * (1 - front)
+        let push = pulse(f, 0.06, 0.238)
+        let u = clamp01((f - 0.30) / 0.493), pop = sin(.pi * u)
+        let crouch = board ? max(pulse(f, 0.176, 0.30), pulse(f, 0.793, 0.944), 0.54 * brake) : brake
+        let deckLift = (0.087 + 0.02 * e) * 4 * u * (1 - u)
+        let y = board ? gy - 0.312 - deckLift + 0.064 * crouch + 0.019 * push - 0.017 * pop
+            : 0.613 + 0.061 * crouch - 0.049 * lift - 0.045 * restart
+        let lean = board ? 0.21 - 0.29 * pop - 0.18 * front + 0.08 * push
+            : 0.10 + (0.24 + 0.18 * e) * speed + 0.19 * restart - 0.32 * brake
+        let rot = facing * lean, body = CGPoint(x: x, y: y)
+        func p(_ dx: Double, _ dy: Double) -> CGPoint { offset(body, dx * facing, dy, rot) }
 
-        let w = Double(pen.rect.width), h = Double(pen.rect.height)
-        let gy = 0.87 * h
-        rexGround(pen, time: time, gy: gy + 0.02 * h, speed: 0)
-
-        let crossing = time.rounded(.down)
-        let f = time - crossing                   // one cycle = one crossing
-        let m: Double = Int(crossing) % 2 == 0 ? 1 : -1
-        let xe = 0.5 - 0.5 * cos(.pi * f)         // easing in and out of the turns
-        let x = lerp(0.15 * w, 0.85 * w, m > 0 ? xe : 1 - xe)
-        let speed = sin(.pi * f)
-        let lean = m * (0.08 + 0.52 * speed * (0.50 + 0.50 * energy))
-
-        let scramble = 2 * .pi * time * 3.5       // legs cycle faster than crossings
-        let body = CGPoint(x: x, y: 0.600 * h - 0.045 * h * abs(sin(scramble)) * speed)
-        func off(_ dx: Double, _ dy: Double) -> CGPoint {
-            spun(dx * m, dy, by: lean, around: body, unit: h)
-        }
-
-        // Zoomed about the sprint position, so the crossing still spans the
-        // bar in scene units and only the runner grows. The snout kissing the
-        // frame at the extremes of a turn is the price of the full-width run,
-        // and it reads as intent rather than damage.
-        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.32)
-
-        rexShadow(pen, cx: x, gy: gy, width: 0.165, alpha: 0.16)
-        // The turn: flat through the wrap, so the mirror lands end-on. It
-        // also keeps the tail inside the box at the extremes of the run.
-        rexTurn(pen, aboutX: x, width: 1 - 0.88 * turnWindow(f))
-
-        // Speed lines trailing the sprint.
-        let lineAlpha = 0.50 * speed * clamp01(0.25 + energy)
-        if lineAlpha > 0.03 {
-            for k in 0..<3 {
-                let y = body.y + (Double(k) - 1) * 0.075 * h
-                pen.stroke(
-                    [CGPoint(x: x - m * (0.22 + 0.03 * Double(k)) * h, y: y),
-                     CGPoint(x: x - m * (0.44 + 0.06 * Double(k)) * h, y: y)],
-                    width: 0.022, alpha: lineAlpha * (1 - 0.22 * Double(k)))
-            }
-        }
-        // Skid dust into the turns.
-        let skid = clamp01((energy - 0.40) * 2.5) * pow(max(0, f - 0.82) / 0.18, 1.5)
-        if skid > 0.02 {
-            for k in 0..<3 {
-                pen.dot(
-                    at: CGPoint(
-                        x: x - m * (0.12 + 0.06 * Double(k)) * h,
-                        y: gy - 0.02 * h - 0.02 * h * Double(k)),
-                    radius: 0.018, alpha: skid * 0.5 * (1 - 0.25 * Double(k)))
+        rexZoom(pen, aboutX: x, groundY: gy, factor: board ? 1.18 : 1.245, clampTravel: false)
+        let air = board ? 4 * u * (1 - u) : lift
+        rexShadow(pen, cx: x, gy: gy, width: board ? 0.189 - 0.087 * air : 0.17 - 0.044 * air,
+                  alpha: 0.18 - 0.094 * air)
+        if board {
+            pen.dust(at: x, age: fract(f - 0.793) / 0.2, strength: 0.56 + 0.22 * e)
+        } else {
+            let age = fract(time + 0.055)
+            pen.dust(at: x, age: age / 0.23, strength: 0.52 + 0.35 * e, direction: age < f ? -m : m)
+            let k = ease(speed, 0.3, 0.96)
+            for i in [0.0, 1.0] {
+                let row = y - 0.03 + i * 0.095
+                pen.stroke([CGPoint(x: x - m * 0.264, y: row),
+                            CGPoint(x: x - m * (0.29 + k * (0.15 - i * 0.05)), y: row)],
+                           width: 0.022, alpha: (0.35 - 0.14 * i) * k * e)
             }
         }
 
-        let hip = off(-0.048, 0.078)
-        func leg(_ phase: Double, _ alpha: Double) {
-            let lift = max(0, sin(phase))
-            let fx = hip.x - m * 0.130 * h * cos(phase) * (0.55 + 0.75 * speed)
-            let fy = gy - lift * 0.130 * h * (0.45 + 0.65 * speed)
-            let knee = CGPoint(x: (hip.x + fx) / 2 + m * 0.048 * h, y: (hip.y + fy) / 2)
-            pen.stroke([hip, knee, CGPoint(x: fx, y: fy)], width: 0.062, alpha: alpha)
-            pen.stroke(
-                [CGPoint(x: fx, y: fy), CGPoint(x: fx + m * 0.042 * h, y: fy - 0.005 * h)],
-                width: 0.050, alpha: alpha)
+        let delayed = time - 0.066
+        let tip = direction(delayed) * (1 - turnWindow(fract(delayed), span: 0.19))
+        let wag = board ? 0.04 * sin(2 * .pi * (f - 0.16)) - 0.035 * pop : 0.057 * sin(beat - 0.93)
+        let tipY = ease(abs(tip), 0.2, 1) * (-0.158 + wag + 0.07 * brake - 0.052 * restart)
+        pen.sweep(p(-0.085, 0.025), p(-0.228, 0.05), offset(body, -0.285 * tip, -0.041 + wag),
+                  offset(body, -0.351 * tip, tipY))
+
+        let far: CGPoint, near: CGPoint
+        if board {
+            // Pitch the nose first, flip around the long axis, then catch
+            // the deck with both feet before the wheels touch down.
+            let roll = pen.trick * 2 * .pi * ease(u, 0.035, 0.89)
+            let pitch = facing * (-0.155 * sin(2 * .pi * u) - 0.21 * pulse(f, 0.29, 0.46) - 0.39 * front)
+            let center = CGPoint(x: x, y: gy - 0.077 - deckLift * 0.89)
+            func deck(_ dx: Double, _ dy: Double) -> CGPoint {
+                offset(center, dx * (1 - 0.52 * front), dy * cos(roll), pitch)
+            }
+            let band = sin(roll) * 0.062
+            if abs(band) > 0.008 {
+                pen.fill([deck(-0.18, 0), deck(0.18, 0), offset(deck(0.18, 0), 0, band, pitch),
+                          offset(deck(-0.18, 0), 0, band, pitch)], alpha: 0.67)
+            }
+            for side in [-1.0, 1.0] { pen.dot(at: deck(side * 0.135, 0.04), radius: 0.028, alpha: 1) }
+            pen.stroke([deck(-0.215, -0.03), deck(-0.165, 0), deck(0.165, 0), deck(0.215, -0.03)],
+                       width: 0.036, alpha: 1)
+            let tuck = pen.trick > 0 ? 0.068 * ease(u, 0, 0.31) * (1 - ease(u, 0.64, 0.91)) : 0.016 * air
+            far = offset(deck(-0.105 * facing - 0.098 * front, 0), -0.139 * push * m, -0.023 + 0.079 * push - tuck)
+            near = offset(deck(0.099 * facing + 0.103 * front, 0), 0, -0.023 - tuck * 0.88)
+        } else {
+            func foot(_ side: Double, _ phase: Double) -> CGPoint {
+                let reach = -0.172 * cos(phase) * speed + 0.102 * side * (1 - speed)
+                return CGPoint(x: x + lerp(reach * facing, 0.094 * side, front),
+                               y: gy - 0.018 - 0.153 * max(0, sin(phase)) * speed - 0.021 * lift)
+            }
+            far = foot(-1, 2 * .pi * f + .pi)
+            near = foot(1, 2 * .pi * f)
         }
-        leg(scramble + .pi, 0.85)
-        rexTail(
-            pen, base: off(-0.140, -0.005),
-            wag1: 0.026 * h * sin(scramble + 1.5) * speed,
-            wag2: 0.058 * h * sin(scramble + 2.0) * speed,
-            mirror: m, alpha: 1)
-        pen.fillEllipse(at: body, rx: 0.165, ry: 0.120, rotation: lean, alpha: 1)
-        leg(scramble, 1)
-
-        let arm0 = off(0.098, 0.014)
-        rexArm(
-            pen, shoulder: arm0,
-            elbow: CGPoint(x: arm0.x + m * 0.034 * h, y: arm0.y + 0.026 * h),
-            hand: CGPoint(
-                x: arm0.x + m * 0.062 * h,
-                y: arm0.y - 0.010 * h + 0.026 * h * sin(scramble + 1.2)),
-            alpha: 1)
-
-        // The head bobs a beat behind the body's scramble.
-        let head = off(0.118, -0.185 + 0.022 * abs(sin(scramble - 0.7)) * speed)
-        pen.fill([
-            off(0.050, -0.060), off(0.135, -0.125),
-            spun(-0.020 * m, 0.060, by: lean, around: head, unit: h),
-            spun(-0.085 * m, 0.025, by: lean, around: head, unit: h),
-        ], alpha: 1)
-        let pant = clamp01((energy - 0.60) * 3) * speed
-        rexHead(
-            pen, at: head, rotation: lean + m * 0.08, mirror: m,
-            blink: blinkFactor(time: time, speed: 0.19), mouth: pant, grin: 0.6)
+        let bend = 0.052 + 0.031 * crouch
+        rexPlantLeg(pen, hip: p(-0.052, 0.048), footX: far.x, footY: far.y,
+                    kneeOut: bend, mirror: facing - front, alpha: 0.69)
+        pen.fillEllipse(at: body, rx: 0.167 + 0.024 * crouch - 0.027 * front,
+                        ry: 0.12 - 0.023 * crouch + 0.008 * lift, rotation: rot, alpha: 1)
+        rexPlantLeg(pen, hip: p(0.034, 0.06), footX: near.x, footY: near.y,
+                    kneeOut: bend, mirror: facing + front, alpha: 1)
+        let bob = 0.046 * crouch + 0.018 * lift + 0.017 * front + (board ? 0.029 * pop : 0)
+        let head = p(0.125, -0.184 + bob)
+        pen.fill([offset(body, -0.073, -0.009), offset(body, 0.073, -0.009),
+                  offset(head, 0.068, -0.025), offset(head, -0.068, -0.025)], alpha: 1)
+        turnedHead(pen, at: head, facing: facing, rotation: rot * 0.6 + 0.02 * facing,
+                   blink: blinkFactor(time: time, speed: 0.2) * (1 - 0.43 * crouch),
+                   mouth: board ? 0.76 * pop : ease(e, 0.55, 0.93) * speed)
+        let swing = board ? -0.099 * pop : 0.04 * sin(2 * .pi * f)
+        rexArm(pen, shoulder: p(0.086, 0.005),
+               elbow: offset(body, 0.149 * facing + 0.138 * front, 0.042 + swing * 0.41),
+               hand: offset(body, 0.193 * facing + 0.17 * front, -0.004 + swing))
+        if front > 0.01 {
+            rexArm(pen, shoulder: offset(body, -0.07, 0.016), elbow: offset(body, -0.146, 0.046),
+                   hand: offset(body, -0.173, 0.015), alpha: front)
+        }
     }
 }
 
@@ -1074,7 +1073,7 @@ private extension Visualizer {
     /// stride pair. Past two-thirds load the head goes back and the mouth
     /// opens: a roar, with the lines to prove it.
     func drawStomp(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -1088,7 +1087,9 @@ private extension Visualizer {
         // the impact reads as an instant rather than a state.
         let sNear = fract(time)
         let sFar = fract(time + 0.5)
-        func thud(_ s: Double) -> Double { pow(max(0, 1 - s / 0.30), 2.2) }
+        func thud(_ s: Double) -> Double {
+            ease(s, 0, 0.055) * (1 - ease(s, 0.055, 0.29))
+        }
         let quake = thud(sNear) + 0.75 * thud(sFar)
 
         rexGround(
@@ -1103,7 +1104,7 @@ private extension Visualizer {
             (sNear, 0.46 * w + 0.064 * h), (sFar, 0.46 * w - 0.055 * h),
         ] where s < 0.30 {
             let grow = s / 0.30
-            let radius = (0.055 + 0.185 * grow) * (1 + 0.35 * energy)
+            let radius = (0.055 + 0.205 * (1 - pow(1 - grow, 2))) * (1 + 0.35 * energy)
             pen.strokeEllipse(
                 at: CGPoint(x: ringX, y: gy), rx: radius, ry: radius * 0.30,
                 width: 0.020, alpha: 0.50 * (1 - grow) * (0.55 + 0.45 * energy))
@@ -1126,7 +1127,7 @@ private extension Visualizer {
         let bounce = 0.5 - 0.5 * cos(2 * P)
         let body = CGPoint(
             x: 0.46 * w + 0.040 * h * cos(P + 0.4),
-            y: 0.600 * h - (0.038 + 0.026 * energy) * h * bounce + 0.022 * h * quake)
+            y: 0.600 * h - (0.038 + 0.026 * energy) * h * bounce + 0.048 * h * quake)
         let rot = 0.11 + 0.07 * sin(P + 0.8) - 0.06 * roar
         func off(_ dx: Double, _ dy: Double) -> CGPoint {
             spun(dx, dy, by: rot, around: body, unit: h)
@@ -1181,7 +1182,7 @@ private extension Visualizer {
             wag2: 0.042 * h * sin(P + 1.9) + 0.018 * h,
             mirror: 1, alpha: 1)
 
-        pen.fillEllipse(at: body, rx: 0.165, ry: 0.120, rotation: rot, alpha: 1)
+        pen.fillEllipse(at: body, rx: 0.165 + 0.025 * quake, ry: 0.120 - 0.022 * quake, rotation: rot, alpha: 1)
         leg(sNear, 0, 1)
 
         // Arms: pumping with the march, punched up ahead of the roar — well
@@ -1221,11 +1222,11 @@ private extension Visualizer {
         // Roar lines fanning from the mouth, flickering on their own clock.
         if bellow > 0.25 {
             for k in 0..<3 {
-                let ang = -0.55 - 0.38 * Double(k) + roar * 0.30
+                let ang = -0.30 - 0.27 * Double(k) + roar * 0.25
                 let from = CGPoint(
                     x: head.x + 0.13 * h * cos(ang), y: head.y + 0.13 * h * sin(ang))
                 let to = CGPoint(
-                    x: head.x + 0.20 * h * cos(ang), y: head.y + 0.20 * h * sin(ang))
+                    x: head.x + 0.20 * h * cos(ang), y: head.y + 0.165 * h * sin(ang))
                 pen.stroke(
                     [from, to], width: 0.018,
                     alpha: bellow * (0.35 + 0.30 * sin(5 * P + Double(k) * 2.1)))
@@ -1244,7 +1245,7 @@ private extension Visualizer {
     /// snaps — jaws open on the way up, clack shut at the top — and the fly,
     /// keyed to the same phase, darts clear the beat before. Every time.
     func drawChomp(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -1257,13 +1258,13 @@ private extension Visualizer {
         // stale target — replays past escapes correctly too.
         func flyAt(_ t: Double) -> CGPoint {
             let dart = pow(max(0, sin(.pi * clamp01((fract(t) - 0.64) / 0.18))), 2)
-            let range = 0.29 + 0.05 * energy
+            let range = 0.27 + 0.04 * energy
             return CGPoint(
                 x: w * 0.50 + w * range * sin(2 * .pi * 0.37 * t)
                     + 0.075 * w * sin(2 * .pi * 1.73 * t + 1.1),
-                y: h * (0.30 + 0.085 * sin(2 * .pi * 1.19 * t + 0.7)
+                y: h * (0.324 + 0.085 * sin(2 * .pi * 1.19 * t + 0.7)
                     + 0.050 * sin(2 * .pi * 2.9 * t))
-                    - dart * (0.11 + 0.05 * energy) * h)
+                    - dart * (0.085 + 0.025 * energy) * h)
         }
 
         // The rex chases the fly's past. The lag shortens with load — a
@@ -1297,7 +1298,7 @@ private extension Visualizer {
         let faceX = chaseX(faceTime)
         let run = (chaseX(faceTime + 0.02) - chaseX(faceTime - 0.02)) / 0.04
         let face = tanh((Double(flyAt(faceTime).x) - faceX) / (0.10 * h) + run / (0.6 * w))
-        let m: Double = face >= 0 ? 1 : -1
+        let m = face, front = 1 - abs(face)
         // A crouch to anticipate the leap and a squash to land it — the
         // pounce used to start from a run and end in one, and read as a
         // rex being lifted and set down.
@@ -1307,21 +1308,21 @@ private extension Visualizer {
             ? sin(.pi * (phi - leapEnd) / (0.96 - leapEnd)) : 0
         let squash = max(crouch, land)
 
-        let scramble = 2 * .pi * time * 3.0
+        let scramble = 2 * .pi * time * 2.0
         let bob = 0.028 * h * abs(sin(scramble)) * (1 - air) * (1 - squash)
         let body = CGPoint(
-            x: x, y: 0.605 * h - bob - air * (0.10 + 0.09 * energy) * h
+            x: x, y: 0.605 * h - bob - air * (0.095 + 0.058 * energy) * h
                 + 0.040 * h * squash)
         let lean = m * (0.14 + 0.24 * air)
         func off(_ dx: Double, _ dy: Double) -> CGPoint {
             spun(dx * m, dy, by: lean, around: body, unit: h)
         }
 
-        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.24)
+        pen.context.saveGState()
+        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.17)
         rexShadow(
             pen, cx: x, gy: gy,
             width: 0.165 - 0.070 * air + 0.030 * squash, alpha: 0.16 * (1 - 0.55 * air))
-        rexTurn(pen, aboutX: x, width: abs(face))
 
         // Landing dust, kicked out to both sides.
         if land > 0.02 {
@@ -1348,16 +1349,17 @@ private extension Visualizer {
         } else if squash > 0.02 {
             let bend = 0.040 + 0.035 * squash
             rexPlantLeg(
-                pen, hip: hip, footX: x - m * 0.085 * h, footY: gy,
+                pen, hip: hip, footX: x - (m + front) * 0.085 * h, footY: gy,
                 kneeOut: bend, mirror: m, alpha: 0.85)
             rexPlantLeg(
-                pen, hip: off(0.042, 0.075), footX: x + m * 0.085 * h, footY: gy,
+                pen, hip: off(0.042, 0.075), footX: x + (m + front) * 0.085 * h, footY: gy,
                 kneeOut: bend + 0.008, mirror: m, alpha: 1)
         } else {
             func leg(_ phase: Double, _ alpha: Double) {
                 let lift = max(0, sin(phase))
-                let fx = hip.x - m * 0.115 * h * cos(phase)
-                let fy = gy - lift * 0.110 * h
+                let split = (alpha < 1 ? -0.095 : 0.095) * front
+                let fx = hip.x + (split - m * 0.115 * cos(phase)) * h
+                let fy = gy - lift * 0.110 * h * (1 - 0.65 * front)
                 let knee = CGPoint(
                     x: (hip.x + fx) / 2 + m * 0.048 * h, y: (hip.y + fy) / 2)
                 pen.stroke([hip, knee, CGPoint(x: fx, y: fy)], width: 0.062, alpha: alpha)
@@ -1403,17 +1405,16 @@ private extension Visualizer {
         let lagPhi = fract(phi - 0.04)
         let lagSquash = (lagPhi >= leapEnd && lagPhi < 0.96)
             ? sin(.pi * (lagPhi - leapEnd) / (0.96 - leapEnd)) : 0
-        let head = off(0.118, -0.185 + 0.030 * lagSquash)
+        let head = off(0.118, -0.185 + 0.030 * lagSquash - 0.012 * front)
         pen.fill([
             off(0.050, -0.060), off(0.135, -0.125),
             spun(-0.020 * m, 0.060, by: lean, around: head, unit: h),
             spun(-0.085 * m, 0.025, by: lean, around: head, unit: h),
         ], alpha: 1)
-        rexHead(
-            pen, at: head, rotation: lean - m * (0.10 + 0.26 * air) + m * 0.10 * lagSquash,
-            mirror: m,
-            blink: blinkFactor(time: time, speed: 0.21) * (1 - 0.5 * land), mouth: jaw,
-            grin: air > 0.02 ? 0 : 0.8)
+        turnedHead(
+            pen, at: head, facing: m, rotation: lean - m * (0.10 + 0.26 * air) + m * 0.10 * lagSquash,
+
+            blink: blinkFactor(time: time, speed: 0.21) * (1 - 0.5 * land), mouth: jaw)
 
         // The clack, made visible: a little star at the snout as the jaws
         // meet on nothing.
@@ -1430,6 +1431,7 @@ private extension Visualizer {
             }
         }
 
+        pen.context.restoreGState()
         // The fly itself, drawn over everything: a dot, two blurred wings,
         // and a short fading trail so the darts leave a streak.
         for k in 1...3 {
@@ -1462,7 +1464,7 @@ private extension Visualizer {
     /// out and skids into the wall of its own momentum. Past a bit over half
     /// load the ball stops bothering to touch the ground on the way.
     func drawRoll(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -1475,10 +1477,12 @@ private extension Visualizer {
         // sliced-off tail reads as damage rather than speed.
         let crossing = time.rounded(.down)
         let f = time - crossing                   // one cycle = one crossing
-        let m: Double = Int(crossing) % 2 == 0 ? 1 : -1
-        let xFrom = 0.5 * w - m * 0.255 * w
-        let xTo = 0.5 * w + m * 0.255 * w
-        let revEnd = 0.34, rollEnd = 0.82
+        let direction: Double = Int(crossing) % 2 == 0 ? 1 : -1
+        let m = direction * (1 - turnWindow(f, span: 0.105))
+        let feet = m + (1 - abs(m))
+        let xFrom = 0.5 * w - direction * 0.255 * w
+        let xTo = 0.5 * w + direction * 0.255 * w
+        let revEnd = 0.29, rollEnd = 0.79
 
         // The anchor rides the body's own x through all three phases — the
         // rule `rexZoom` documents, and the one every other traveller obeys.
@@ -1499,7 +1503,7 @@ private extension Visualizer {
         rexZoom(pen, aboutX: anchorX, groundY: gy, factor: 1.14)
         // The skid ends facing the way it came and the next rev starts
         // facing the other way; the turn between them is drawn end-on.
-        rexTurn(pen, aboutX: anchorX, width: 1 - 0.88 * turnWindow(f, span: 0.06))
+
 
         if f < revEnd {
             // Wind-up: crouch low, lean back, vibrate. The shake frequency is
@@ -1508,7 +1512,7 @@ private extension Visualizer {
             let u = f / revEnd
             let crouch = smoothstep(min(1, u * 1.6))
             let rev = u * u
-            let shake = 0.008 * h * sin(2 * .pi * f * 15) * rev
+            let shake = 0.013 * h * sin(2 * .pi * f * 6) * rev
             let body = CGPoint(
                 x: xFrom + shake, y: 0.615 * h + 0.055 * h * crouch)
             let rot = -m * 0.22 * crouch
@@ -1529,7 +1533,7 @@ private extension Visualizer {
             }
 
             rexPlantLeg(
-                pen, hip: off(-0.050, 0.075), footX: body.x - m * 0.105 * h,
+                pen, hip: off(-0.050, 0.075), footX: body.x - feet * 0.105 * h,
                 footY: gy, kneeOut: 0.058, mirror: m, alpha: 0.85)
             rexTail(
                 pen, base: off(-0.138, -0.005),
@@ -1540,7 +1544,7 @@ private extension Visualizer {
                 at: body, rx: 0.165 * (1 + 0.20 * crouch),
                 ry: 0.120 * (1 - 0.22 * crouch), rotation: rot, alpha: 1)
             rexPlantLeg(
-                pen, hip: off(0.045, 0.075), footX: body.x + m * 0.090 * h,
+                pen, hip: off(0.045, 0.075), footX: body.x + feet * 0.090 * h,
                 footY: gy, kneeOut: 0.062, mirror: m, alpha: 1)
             let arm0 = off(0.098, 0.018)
             rexArm(
@@ -1556,10 +1560,10 @@ private extension Visualizer {
                 spun(-0.085 * m, 0.025, by: rot, around: head, unit: h),
             ], alpha: 1)
             // Squinting down the runway, grinning.
-            rexHead(
-                pen, at: head, rotation: rot + m * 0.10, mirror: m,
+            turnedHead(
+                pen, at: head, facing: m, rotation: rot + m * 0.10,
                 blink: blinkFactor(time: time, speed: 0.20) * (1 - 0.45 * crouch),
-                grin: 1)
+                mouth: 0)
         } else if f < rollEnd {
             // The launch eases out, not in: all the acceleration happened in
             // the rev, so the ball leaves at full speed and bleeds it off
@@ -1569,13 +1573,13 @@ private extension Visualizer {
             let t = (f - revEnd) / (rollEnd - revEnd)
             let xe = 1 - pow(1 - t, 1.75)
             let x = lerp(xFrom, xTo - m * 0.05 * w, xe)
-            let radius = 0.135 + 0.008 * energy
-            let hop = clamp01((energy - 0.55) / 0.25)
+            let radius = 0.152 + 0.013 * energy
+            let hop = ease(energy, 0.29, 0.82)
             let cy = gy - (radius + 0.012) * h
                 - hop * 0.105 * h * sin(.pi * t)
                 - (1 - hop) * 0.015 * h * abs(sin(2 * .pi * t * 2.5))
             let ball = CGPoint(x: x, y: cy)
-            let spin = m * 2 * .pi * 3.2 * xe
+            let spin = m * 2 * .pi * (1.08 + 0.34 * energy) * xe
             let vel = pow(1 - t, 0.75)
 
             rexShadow(
@@ -1650,7 +1654,7 @@ private extension Visualizer {
             }
 
             rexPlantLeg(
-                pen, hip: off(-0.050, 0.075), footX: x - m * 0.075 * h, footY: gy,
+                pen, hip: off(-0.050, 0.075), footX: x - feet * 0.075 * h, footY: gy,
                 kneeOut: 0.050 + 0.020 * settle, mirror: m, alpha: 0.85)
             rexTail(
                 pen, base: off(-0.138, -0.005),
@@ -1661,7 +1665,7 @@ private extension Visualizer {
                 at: body, rx: 0.165 * (1 + 0.14 * squash),
                 ry: 0.120 * (1 - 0.16 * squash), rotation: rot, alpha: 1)
             rexPlantLeg(
-                pen, hip: off(0.045, 0.075), footX: x + m * 0.100 * h, footY: gy,
+                pen, hip: off(0.045, 0.075), footX: x + feet * 0.100 * h, footY: gy,
                 kneeOut: 0.055 + 0.025 * settle, mirror: m, alpha: 1)
             // Arms out for balance, windmilling down as it settles.
             let sh = off(0.095, -0.025)
@@ -1682,9 +1686,9 @@ private extension Visualizer {
                 spun(-0.085 * m, 0.025, by: rot, around: head, unit: h),
             ], alpha: 1)
             // Eyes wide after all that spinning; the grin never left.
-            rexHead(
-                pen, at: head, rotation: rot - m * 0.08, mirror: m,
-                blink: 1, grin: 1)
+            turnedHead(
+                pen, at: head, facing: m, rotation: rot - m * 0.08,
+                blink: 1, mouth: 0)
         }
     }
 }
@@ -1700,7 +1704,7 @@ private extension Visualizer {
     /// past two-thirds load the middle of every swoop picks up a full
     /// mid-air loop, eyes shut, arm still out.
     func drawRocket(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -1720,13 +1724,13 @@ private extension Visualizer {
             return (
                 CGPoint(
                     x: lerp(0.19 * w, 0.81 * w, m > 0 ? xe : 1 - xe),
-                    y: (0.46 - 0.09 * sin(.pi * f) + wobble) * h),
+                    y: (0.612 - 0.12 * sin(.pi * f) + wobble) * h),
                 m, f)
         }
 
         let flight = flightAt(time)
         let body = flight.pos
-        let m = flight.m
+        let m = flight.m * (1 - turnWindow(flight.f, span: 0.14))
         let speed = sin(.pi * flight.f)
 
         // Exhaust puffs, oldest largest and faintest — drawn first, under
@@ -1738,10 +1742,10 @@ private extension Visualizer {
                 alpha: (1 - Double(k) / 5) * 0.32 * (0.45 + 0.55 * energy))
         }
 
-        rexZoom(pen, aboutX: body.x, groundY: gy, factor: 1.18)
+        rexZoom(pen, aboutX: body.x, groundY: gy, factor: 1.11)
         // Reared up at the end of a swoop, the rex turns end-on and comes
         // round facing the way back rather than flipping in place.
-        rexTurn(pen, aboutX: body.x, width: 1 - 0.88 * turnWindow(flight.f))
+
 
         let altitude = (gy - body.y) / gy
         rexShadow(
@@ -1753,8 +1757,8 @@ private extension Visualizer {
         // middle of the swoop — always a *whole* turn: a load parked in the
         // gate's band would otherwise hold a partial loop and fly the back
         // half of every swoop inverted, unwinding with a snap at the turn.
-        let loop = clamp01((energy - 0.62) / 0.18).rounded()
-        let spin = loop * 2 * .pi * smoothstep(clamp01((flight.f - 0.32) / 0.34))
+        let loop = pen.trick
+        let spin = loop * 2 * .pi * ease(flight.f, 0.24, 0.76)
         let rot = -m * 0.30 * pow(1 - speed, 1.2) + m * spin
         func off(_ dx: Double, _ dy: Double) -> CGPoint {
             spun(dx * m, dy, by: rot, around: body, unit: h)
@@ -1766,15 +1770,15 @@ private extension Visualizer {
         // each end of the bar where the thrust has a corner to argue with.
         let burst = pow(1 - speed, 2)
         let nozzle = off(-0.118, -0.108)
-        let flameLen = (0.13 + 0.15 * energy + 0.035 * sin(2 * .pi * time * 10.7)
-            + 0.08 * burst) * h
-        let flick = 0.014 * sin(2 * .pi * time * 13.3)
+        let thrust = 0.126 + 0.106 * energy + 0.024 * sin(2 * .pi * time * 4.7)
+        let flameLen = (thrust + 0.043 * burst) * h * (1 - 0.30 * abs(sin(spin)))
+        let flick = 0.045 * sin(2 * .pi * time * 5.3)
         let ca = cos(m * spin), sa = sin(m * spin)
         func spunDir(_ dx: Double, _ dy: Double) -> (x: Double, y: Double) {
             (dx * ca - dy * sa, dx * sa + dy * ca)
         }
-        let axis = spunDir(-m * 0.87, 0.49 + flick)
-        let side = spunDir(-0.49, -0.87 * m)
+        let axis = spunDir(-m * 0.87, 0.49 + flick + 0.43 * (1 - abs(m)))
+        let side = spunDir(-1 + 0.51 * abs(m), -0.87 * m)
         let baseA = CGPoint(
             x: nozzle.x + side.x * 0.036 * h, y: nozzle.y + side.y * 0.036 * h)
         let baseB = CGPoint(
@@ -1794,18 +1798,23 @@ private extension Visualizer {
         // Legs streaming straight back, fluttering out of phase in the
         // slipstream, toes pointed like they matter.
         let flutter = 0.013 * sin(2 * .pi * time * 5.9)
-        let footFar = off(-0.196, 0.058 + flutter * 1.3)
+        let front = 1 - abs(m)
+        func boot(_ dx: Double, _ dy: Double, side: Double) -> CGPoint {
+            let pos = off(dx, dy)
+            return CGPoint(x: pos.x + side * 0.087 * front * h, y: pos.y + front * 0.11 * h)
+        }
+        let footFar = boot(-0.196, 0.058 + flutter * 1.3, side: -1)
         pen.stroke(
             [off(-0.038, 0.062), off(-0.120, 0.078), footFar],
             width: 0.062, alpha: 0.85)
         pen.stroke(
-            [footFar, off(-0.240, 0.052 + flutter * 1.3)], width: 0.050, alpha: 0.85)
-        let footNear = off(-0.204, 0.090 - flutter)
+            [footFar, boot(-0.240, 0.052 + flutter * 1.3, side: -1)], width: 0.050, alpha: 0.85)
+        let footNear = boot(-0.204, 0.090 - flutter, side: 1)
         pen.stroke(
             [off(-0.052, 0.078), off(-0.128, 0.100), footNear],
             width: 0.062, alpha: 1)
         pen.stroke(
-            [footNear, off(-0.248, 0.086 - flutter)], width: 0.050, alpha: 1)
+            [footNear, boot(-0.248, 0.086 - flutter, side: 1)], width: 0.050, alpha: 1)
 
         rexTail(
             pen, base: off(-0.145, -0.018),
@@ -1833,10 +1842,10 @@ private extension Visualizer {
         // delighted yell as the speed comes on.
         let shut = loop * pow(max(0, sin(spin / 2)), 0.6)
         let whee = clamp01((energy - 0.35) * 2) * speed * 0.8
-        rexHead(
-            pen, at: head, rotation: rot - m * 0.08, mirror: m,
+        turnedHead(
+            pen, at: head, facing: m, rotation: rot - m * 0.08,
             blink: blinkFactor(time: time, speed: 0.22) * (1 - 0.85 * shut),
-            mouth: whee, grin: 1 - whee)
+            mouth: whee)
     }
 }
 
@@ -1850,7 +1859,7 @@ private extension Visualizer {
     /// underneath, land as it climbs the far side. Past two-thirds load it
     /// goes round twice a hop — the double-under — knees tucked to make room.
     func drawSkip(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -1863,7 +1872,7 @@ private extension Visualizer {
         // Whole turns only, for the reason boing's flips are: a load parked
         // in the gate band would otherwise hold a rope turning one and a half
         // times a hop, and land the loop in the rex's shins every cycle.
-        let double = clamp01((energy - 0.62) / 0.16).rounded()
+        let double = pen.trick
         let turns = 1 + double
 
         // Airborne from a fifth of the cycle to four fifths, apex at the
@@ -1912,13 +1921,13 @@ private extension Visualizer {
         // The rope's handles are the hands, low by the hips; the loop is
         // centred on them and clamped to the floor, so on the ground it lies
         // along the boards rather than through them.
-        let a = 2 * .pi * phi * turns - .pi / 2
+        let a = 2 * .pi * phi * turns - .pi / 2 + 0.16 * sin(2 * .pi * phi * turns)
         let ropeC = CGPoint(x: cx, y: body.y + 0.06 * h)
         let floorY = gy + 0.012 * h
         func rim(_ angle: Double) -> CGPoint {
             CGPoint(
                 x: ropeC.x + 0.33 * h * cos(angle),
-                y: min(floorY, ropeC.y + 0.36 * h * sin(angle)))
+                y: min(floorY, ropeC.y + (0.35 - 0.036 * air) * h * sin(angle)))
         }
 
         // Far arm, behind the body, turning its own handle.
@@ -2029,7 +2038,7 @@ private extension Visualizer {
     /// little to one side and then the other, so the hang is never quite
     /// vertical, and past two-thirds load the recoil adds a full twist.
     func drawBungee(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -2051,11 +2060,11 @@ private extension Visualizer {
         // The sway runs on a clock twice the bounce, so it alternates sides;
         // the tension pulls it towards centre at the bottom.
         let x = ax + 0.055 * h * sin(.pi * time + 0.4) * (1 - 0.6 * depth)
-        let y = 0.270 * h + 0.330 * h * depth
+        let y = (0.326 + 0.274 * depth + 0.064 * pen.trick * pulse(phi, 0.55, 0.98)) * h
         let body = CGPoint(x: x, y: y)
 
-        let twist = clamp01((energy - 0.62) / 0.18).rounded()
-        let spin = 2 * .pi * twist * smoothstep(clamp01((phi - 0.58) / 0.34))
+        let twist = pen.trick
+        let spin = 2 * .pi * twist * ease(phi, 0.55, 0.98)
         // Inverted, feet towards the anchor. The extra tilt hangs the head
         // under the ankles: the head sits well forward of the hips, and a
         // body turned exactly half a turn dangles at a visible angle.
@@ -2126,7 +2135,7 @@ private extension Visualizer {
         pen.fillEllipse(at: body, rx: 0.165 * sx, ry: 0.120 * sy, rotation: rot, alpha: 1)
 
         // Arms flailing on their own fast clock, thrown wide at the boop.
-        let flail = 2 * .pi * time * 5.1
+        let flail = 2 * .pi * time * 3.1
         rexArm(
             pen, shoulder: off(0.068, -0.020), elbow: off(0.095, -0.070),
             hand: off(0.085 + 0.045 * boop, -0.120 + 0.025 * sin(flail + 1.3)), alpha: 0.5)
@@ -2165,7 +2174,7 @@ private extension Visualizer {
     /// third it lifts the rex off its feet and skids it backwards, and past
     /// two-thirds it is a full backflip.
     func drawAchoo(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -2179,8 +2188,8 @@ private extension Visualizer {
 
         // The wind-up ratchets: a smooth swell with three gulps riding on it.
         let inhale = clamp01(phi / inhaleEnd)
-        let gulp = max(0, sin(2 * .pi * 3 * inhale)) * (1 - inhale)
-        let swell = phi < inhaleEnd ? smoothstep(inhale) + 0.10 * gulp : 1
+        let gulp = max(0, sin(2 * .pi * 2 * inhale)) * (1 - inhale)
+        let swell = phi < inhaleEnd ? smoothstep(inhale) + 0.17 * gulp : 1
         // The blast eases from wound-up to thrown-forward in a tenth of the
         // cycle; the recovery is a damped wobble from there back to rest.
         let u = clamp01((phi - inhaleEnd) / (blastEnd - inhaleEnd))
@@ -2194,9 +2203,9 @@ private extension Visualizer {
 
         // The knock-back: a hop backwards that scales with load, and past
         // two-thirds a whole backflip — whole turns only, as boing's are.
-        let knock = clamp01((energy - 0.30) / 0.70)
-        let flips = clamp01((energy - 0.68) / 0.14).rounded()
-        let airStart = 0.62, airEnd = 0.86
+        let knock = max(0.72 * pen.trick, ease(energy, 0.30, 1))
+        let flips = pen.trick
+        let airStart = 0.56, airEnd = 0.89
         var air = 0.0, tAir = 0.0
         if phi > airStart && phi < airEnd {
             tAir = (phi - airStart) / (airEnd - airStart)
@@ -2292,7 +2301,7 @@ private extension Visualizer {
         // The head: back and back and back, then thrown down; a shake on
         // the way to recovery.
         let bob = 0.07 * gulp * (phi < inhaleEnd ? 1 : 0)
-        let shake = phi < blastEnd ? 0 : 0.10 * sin(2 * .pi * 5 * v) * exp(-3 * v)
+        let shake = phi < blastEnd ? 0 : 0.15 * sin(2 * .pi * 2.1 * v) * exp(-3 * v)
         let headRot = rot - 0.50 * swellNow + bob + 0.30 * lurch + shake + 0.06
         let head = off(0.118, -0.185)
         pen.fill([
@@ -2332,179 +2341,6 @@ private extension Visualizer {
                     radius: 0.020 * (1 - 0.3 * s), alpha: 0.85 * (1 - s))
             }
         }
-    }
-}
-
-// MARK: - Shred
-
-private extension Visualizer {
-    /// A skateboard. Full-width crossings like the dash, but on wheels: a
-    /// push off the back foot to get going, a crouch, and an ollie through
-    /// the middle of every crossing — the deck pops nose-up and follows the
-    /// feet into the air, lands with a squash and a puff of dust at each
-    /// wheel — then a kick-turn at the end, the nose rearing up and the deck
-    /// pivoting on its tail to face the way back. Past two-thirds load the
-    /// ollie turns into a trick: the deck spins a full turn end over end
-    /// under the tucked feet and the rex catches it on the way down.
-    func drawShred(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
-        pen.context.translateBy(x: 0, y: pen.rect.height)
-        pen.context.scaleBy(x: 1, y: -1)
-
-        let w = Double(pen.rect.width), h = Double(pen.rect.height)
-        let gy = 0.87 * h
-        rexGround(pen, time: time, gy: gy + 0.02 * h, speed: 0)
-
-        let crossing = time.rounded(.down)
-        let f = time - crossing                   // one cycle = one crossing
-        let m: Double = Int(crossing) % 2 == 0 ? 1 : -1
-        let xe = 0.5 - 0.5 * cos(.pi * f)
-        let x = lerp(0.25 * w, 0.75 * w, m > 0 ? xe : 1 - xe)
-        let speed = sin(.pi * f)
-
-        // The kick-turn straddles the boundary: nose up over the last tenth
-        // of one crossing, down over the first tenth of the next. The pivot
-        // itself is seen end-on — rex and deck together, via `rexTurn` —
-        // and the mirror flip hides inside it.
-        let turn = f < 0.12 ? 1 - smoothstep(f / 0.12)
-            : (f > 0.88 ? smoothstep((f - 0.88) / 0.12) : 0)
-
-        let push = (f > 0.10 && f < 0.30) ? sin(.pi * (f - 0.10) / 0.20) : 0
-        let crouch = (f > 0.30 && f < 0.40) ? sin(.pi * (f - 0.30) / 0.10) : 0
-        var air = 0.0, tAir = 0.0
-        if f > 0.40 && f < 0.64 {
-            tAir = (f - 0.40) / 0.24
-            air = sin(.pi * tAir)
-        }
-        let land = (f >= 0.64 && f < 0.76) ? sin(.pi * (f - 0.64) / 0.12) : 0
-        let jumpH = (0.07 + 0.06 * energy) * h
-        let tricks = clamp01((energy - 0.62) / 0.16).rounded()
-
-        // The deck lags the feet a little into the air; the trick spins it a
-        // whole turn — never a partial one, for boing's reason.
-        let deckY0 = gy - 0.075 * h
-        let deckC = CGPoint(x: x, y: deckY0 - jumpH * air * 0.85)
-        let deckRot = -m * (0.55 * turn + 0.40 * cos(.pi * tAir) * air * (1 - tricks))
-            - m * 2 * .pi * tricks * smoothstep(tAir)
-        func deck(_ dx: Double, _ dy: Double) -> CGPoint {
-            spun(dx, dy, by: deckRot, around: deckC, unit: h)
-        }
-
-        let squash = max(crouch, land)
-        let stretch = 1 + 0.08 * abs(cos(.pi * tAir)) * air
-        let sy = (1 - 0.20 * squash) * stretch
-        let sx = (1 + 0.18 * squash) / stretch
-        let body = CGPoint(
-            x: x,
-            y: deckY0 - jumpH * air - 0.235 * h + 0.050 * h * crouch
-                + 0.045 * h * land + 0.025 * h * push)
-        let rot = m * (0.12 + 0.16 * speed * (1 - air)) - m * 0.33 * turn
-        func off(_ dx: Double, _ dy: Double) -> CGPoint {
-            spun(dx * m, dy, by: rot, around: body, unit: h)
-        }
-
-        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.20)
-        rexShadow(
-            pen, cx: x, gy: gy, width: 0.175 - 0.060 * air,
-            alpha: 0.16 * (1 - 0.5 * air))
-        rexTurn(pen, aboutX: x, width: 1 - 0.88 * turnWindow(f, span: 0.06))
-
-        // Speed lines through the fast middle of the crossing.
-        let lineAlpha = 0.45 * speed * clamp01(0.20 + energy) * (1 - turn)
-        if lineAlpha > 0.03 {
-            for k in 0..<3 {
-                let y = body.y + (Double(k) - 1) * 0.075 * h
-                pen.stroke(
-                    [CGPoint(x: x - m * (0.22 + 0.03 * Double(k)) * h, y: y),
-                     CGPoint(x: x - m * (0.42 + 0.06 * Double(k)) * h, y: y)],
-                    width: 0.022, alpha: lineAlpha * (1 - 0.22 * Double(k)))
-            }
-        }
-        // Landing dust at each wheel; a scuff behind the pushing foot.
-        if land > 0.02 {
-            let dp = (f - 0.64) / 0.12
-            for side in [-1.0, 1.0] {
-                pen.dot(
-                    at: CGPoint(
-                        x: x + side * (0.14 + 0.10 * dp) * h,
-                        y: gy - 0.02 * h - 0.03 * h * dp),
-                    radius: 0.017 * (1 - 0.4 * dp), alpha: (1 - dp) * 0.40)
-            }
-        }
-        if push > 0.02 {
-            for k in 0..<2 {
-                pen.dot(
-                    at: CGPoint(
-                        x: x - m * (0.26 + 0.08 * Double(k) + 0.10 * push) * h,
-                        y: gy - 0.02 * h - 0.025 * h * Double(k)),
-                    radius: 0.015, alpha: 0.40 * push * (1 - 0.3 * Double(k)))
-            }
-        }
-
-        // The deck: wheels under, then the board with its kicktails.
-        pen.dot(at: deck(-0.135 * m, 0.040), radius: 0.028, alpha: 1)
-        pen.dot(at: deck(0.135 * m, 0.040), radius: 0.028, alpha: 1)
-        pen.stroke(
-            [deck(-0.215 * m, -0.030), deck(-0.165 * m, 0),
-             deck(0.165 * m, 0), deck(0.215 * m, -0.030)],
-            width: 0.040, alpha: 1)
-
-        // Feet: on the deck — riding it through a plain ollie — except the
-        // back foot pushing off the ground, and both tucked up for the trick.
-        let backOnDeck = deck(-0.095 * m, -0.014), frontOnDeck = deck(0.085 * m, -0.014)
-        let footBack: CGPoint, footFront: CGPoint
-        if air > 0.02 && tricks > 0 {
-            footBack = off(-0.050, 0.150)
-            footFront = off(0.065, 0.140)
-        } else if push > 0.02 {
-            footBack = CGPoint(
-                x: x - m * (0.10 + 0.22 * push) * h,
-                y: lerp(backOnDeck.y, gy, push))
-            footFront = frontOnDeck
-        } else {
-            footBack = backOnDeck
-            footFront = frontOnDeck
-        }
-        rexPlantLeg(
-            pen, hip: off(-0.050, 0.075), footX: footBack.x, footY: footBack.y,
-            kneeOut: 0.045 + 0.040 * squash, mirror: m, alpha: 0.85)
-
-        rexTail(
-            pen, base: off(-0.140, -0.005),
-            wag1: 0.024 * h * sin(2 * .pi * time * 3.1) * (0.5 + 0.5 * speed) - 0.030 * h * air,
-            wag2: 0.050 * h * sin(2 * .pi * time * 3.1 - 0.7) * (0.5 + 0.5 * speed) - 0.060 * h * air,
-            mirror: m, alpha: 1)
-
-        pen.fillEllipse(at: body, rx: 0.165 * sx, ry: 0.120 * sy, rotation: rot, alpha: 1)
-        rexPlantLeg(
-            pen, hip: off(0.042, 0.075), footX: footFront.x, footY: footFront.y,
-            kneeOut: 0.050 + 0.040 * squash, mirror: m, alpha: 1)
-
-        // Arms out for balance, the near one leading, both up in the air.
-        let wave = 0.02 * sin(2 * .pi * time * 3)
-        rexArm(
-            pen, shoulder: off(0.060, -0.020), elbow: off(0.080, -0.060),
-            hand: off(0.090, -0.105), alpha: 0.4)
-        rexArm(
-            pen, shoulder: off(0.095, -0.030),
-            elbow: off(lerp(0.135, 0.118, air), lerp(-0.055, -0.080, air)),
-            hand: off(lerp(0.175, 0.135, air), lerp(-0.085 + wave, -0.135, air)),
-            alpha: 1)
-
-        // The head lands a beat after the deck does.
-        let lagF = fract(f - 0.04)
-        let lagLand = (lagF >= 0.64 && lagF < 0.76) ? sin(.pi * (lagF - 0.64) / 0.12) : 0
-        let head = off(0.115, -0.182 + 0.030 * lagLand)
-        pen.fill([
-            off(0.048, -0.058), off(0.132, -0.122),
-            spun(-0.020 * m, 0.060, by: rot, around: head, unit: h),
-            spun(-0.085 * m, 0.025, by: rot, around: head, unit: h),
-        ], alpha: 1)
-        let whee = air * (0.35 + 0.55 * energy)
-        rexHead(
-            pen, at: head, rotation: rot + m * (0.05 + 0.10 * lagLand), mirror: m,
-            blink: blinkFactor(time: time, speed: 0.24) * (1 - 0.5 * land),
-            mouth: whee, grin: 0.7 * (1 - whee))
     }
 }
 
@@ -2552,7 +2388,7 @@ private extension Visualizer {
     /// go a plume that flickers on its own fast clock, embers trailing; at
     /// rest, a wisp of smoke from the nostril is all it can manage.
     func drawDragon(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -2579,8 +2415,8 @@ private extension Visualizer {
         // Altitude: climbs on the downstroke, sinks through the glide.
         let u = fract(phi - 0.52)
         let climb = u < 0.36 ? smoothstep(u / 0.36) : 1 - smoothstep((u - 0.36) / 0.64)
-        let bob = (0.050 + 0.025 * energy) * h
-        let x = 0.40 * w + 0.018 * h * sin(P * 0.5)
+        let bob = (0.055 + 0.033 * energy) * h
+        let x = 0.40 * w + 0.036 * h * sin(P * 0.5) - 0.030 * h * pull
         let body = CGPoint(x: x, y: 0.565 * h - bob * climb)
         // Nose dips into the glide, lifts as the stroke drives up.
         let rot = 0.07 * wingAt(phi - 0.06) - 0.04 * pull + 0.02
@@ -2590,7 +2426,7 @@ private extension Visualizer {
         }
 
         // The fire run, gated by load: anticipation, then the breath.
-        let fireGate = clamp01((energy - 0.30) / 0.25)
+        let fireGate = ease(energy, 0.30, 0.65)
         let rear = (phi < 0.10) ? sin(.pi * phi / 0.10) * fireGate : 0
         let breath = (phi > 0.08 && phi < 0.50)
             ? pow(sin(.pi * (phi - 0.08) / 0.42), 0.55) * fireGate : 0
@@ -2689,7 +2525,7 @@ private extension Visualizer {
             let aim = headRot + 0.22
             let dir = (x: cos(aim), y: sin(aim))
             let side = (x: -dir.y, y: dir.x)
-            let f1 = sin(2 * .pi * time * 9.7), f2 = sin(2 * .pi * time * 13.3 + 1.1)
+            let f1 = sin(2 * .pi * time * 4.7), f2 = sin(2 * .pi * time * 5.3 + 1.1)
             func at(_ along: Double, _ across: Double) -> CGPoint {
                 CGPoint(
                     x: mouthAt.x + dir.x * along * length + side.x * across * h,
@@ -2744,7 +2580,7 @@ private extension Visualizer {
     /// load the strike leaves the ground: a hop and a whole-turn whirlwind
     /// slash, the smear a full circle.
     func drawNinja(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -2753,11 +2589,11 @@ private extension Visualizer {
         rexGround(pen, time: time, gy: gy + 0.02 * h, speed: 0)
 
         let phi = fract(time)                      // one cycle = one strike
-        let whirl = clamp01((energy - 0.62) / 0.16).rounded()
+        let whirl = pen.trick
         // The whirlwind gets a longer strike: a whole turn in a tenth of a
         // cycle is two or three frames at the top pace, which reads as a
         // twitch rather than a spin.
-        let windEnd = 0.44, strikeEnd = whirl > 0 ? 0.68 : 0.54, holdEnd = 0.82
+        let windEnd = 0.33, strikeEnd = whirl > 0 ? 0.73 : 0.54, holdEnd = 0.83
 
         let x0 = 0.37 * w, lunge = (0.13 + 0.03 * energy) * w
         var x = x0, crouch = 0.0, lean = 0.05, blade = -0.95
@@ -2798,13 +2634,13 @@ private extension Visualizer {
         let squash = crouch
         let sy = 1 - 0.12 * squash + 0.08 * strike, sx = 1 + 0.10 * squash - 0.06 * strike
         let body = CGPoint(
-            x: x, y: 0.595 * h + 0.060 * h * crouch - (0.13 + 0.05 * energy) * h * hop)
+            x: x, y: 0.595 * h + 0.060 * h * crouch - (0.075 + 0.03 * energy) * h * hop)
         let rot = lean + spin
         func off(_ dx: Double, _ dy: Double) -> CGPoint {
             spun(dx, dy, by: rot, around: body, unit: h)
         }
 
-        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.18)
+        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.18 - 0.119 * hop)
         rexShadow(
             pen, cx: x, gy: gy, width: 0.175 - 0.07 * hop, alpha: 0.16 * (1 - 0.5 * hop))
 
@@ -2824,18 +2660,19 @@ private extension Visualizer {
         // fading out over the follow-through. A full ring for the whirlwind.
         let shoulder = off(0.080, -0.040)
         let handReach = 0.085 * h
+        let bladeAngle = blade + spin
         let hand = CGPoint(
-            x: shoulder.x + handReach * cos(blade), y: shoulder.y + handReach * sin(blade))
-        let bladeLength = 0.30 * h
+            x: shoulder.x + handReach * cos(bladeAngle), y: shoulder.y + handReach * sin(bladeAngle))
+        let bladeLength = (0.293 - 0.099 * hop) * h
         let smearFade = phi < windEnd ? 0
             : (phi < strikeEnd ? 1 : max(0, 1 - (phi - strikeEnd) / 0.12))
         if smearFade > 0.02 {
             let sweep = whirl > 0 ? 2 * .pi * min(1, (phi - windEnd) / (strikeEnd - windEnd)) + 0.6
                 : min(2.4, max(0, blade + 2.55))
-            let steps = 14
+            let steps = 24
             var outer: [CGPoint] = [], inner: [CGPoint] = []
             for i in 0...steps {
-                let a = blade + (whirl > 0 ? spin : 0) - sweep * Double(i) / Double(steps)
+                let a = bladeAngle - sweep * Double(i) / Double(steps)
                 let fadeIn = 1 - Double(i) / Double(steps)
                 outer.append(CGPoint(
                     x: hand.x + (bladeLength + 0.02 * h) * cos(a),
@@ -2913,28 +2750,22 @@ private extension Visualizer {
         }
 
         // The sword, over everything: grip, guard and blade from the hand.
-        let bladeAngle = blade + (whirl > 0 ? spin : 0)
-        let handNow = whirl > 0
-            ? CGPoint(
-                x: shoulder.x + handReach * cos(bladeAngle),
-                y: shoulder.y + handReach * sin(bladeAngle))
-            : hand
         let dir = (x: cos(bladeAngle), y: sin(bladeAngle))
         rexArm(
             pen, shoulder: shoulder,
             elbow: CGPoint(
-                x: (shoulder.x + handNow.x) / 2 + 0.018 * h,
-                y: (shoulder.y + handNow.y) / 2 + 0.022 * h),
-            hand: handNow, alpha: 1)
+                x: (shoulder.x + hand.x) / 2 + 0.018 * h,
+                y: (shoulder.y + hand.y) / 2 + 0.022 * h),
+            hand: hand, alpha: 1)
         pen.stroke(
-            [CGPoint(x: handNow.x - dir.x * 0.050 * h, y: handNow.y - dir.y * 0.050 * h),
-             CGPoint(x: handNow.x + dir.x * bladeLength, y: handNow.y + dir.y * bladeLength)],
+            [CGPoint(x: hand.x - dir.x * 0.050 * h, y: hand.y - dir.y * 0.050 * h),
+             CGPoint(x: hand.x + dir.x * bladeLength, y: hand.y + dir.y * bladeLength)],
             width: 0.030, alpha: 1)
         pen.stroke(
-            [CGPoint(x: handNow.x + dir.x * 0.020 * h - dir.y * 0.036 * h,
-                     y: handNow.y + dir.y * 0.020 * h + dir.x * 0.036 * h),
-             CGPoint(x: handNow.x + dir.x * 0.020 * h + dir.y * 0.036 * h,
-                     y: handNow.y + dir.y * 0.020 * h - dir.x * 0.036 * h)],
+            [CGPoint(x: hand.x + dir.x * 0.020 * h - dir.y * 0.036 * h,
+                     y: hand.y + dir.y * 0.020 * h + dir.x * 0.036 * h),
+             CGPoint(x: hand.x + dir.x * 0.020 * h + dir.y * 0.036 * h,
+                     y: hand.y + dir.y * 0.020 * h - dir.x * 0.036 * h)],
             width: 0.026, alpha: 1)
     }
 }
@@ -2949,7 +2780,7 @@ private extension Visualizer {
     /// swell; past two-thirds the lip becomes a launch ramp and the top turn
     /// an air with a whole rotation, board and all.
     func drawSurf(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -2993,14 +2824,14 @@ private extension Visualizer {
                 radius: 0.012, alpha: 0.30 * envelope(fx / w))
         }
 
-        let carve = 0.045 * h * sin(2 * .pi * (phi - 0.20))
+        let carve = 0.075 * h * sin(2 * .pi * (phi - 0.20))
         let x = 0.47 * w + carve
         let crest = (phi > 0.40 && phi < 0.70) ? sin(.pi * (phi - 0.40) / 0.30) : 0
         let trough = (phi < 0.18 || phi > 0.92)
             ? sin(.pi * fract(phi + 0.08) / 0.26) : 0
-        let air = clamp01((energy - 0.62) / 0.16).rounded()
-        let airT = clamp01((phi - 0.42) / 0.36)
-        let lift = air * sin(.pi * airT) * (0.16 + 0.04 * energy) * h
+        let air = pen.trick
+        let airT = clamp01((phi - 0.35) / 0.48)
+        let lift = air * sin(.pi * airT) * (0.116 + 0.021 * energy) * h
         let spin = air * 2 * .pi * smoothstep(airT)
 
         // The spin turns rider and board together about the rider's middle.
@@ -3023,7 +2854,7 @@ private extension Visualizer {
             spun(dx, dy, by: rot, around: body, unit: h)
         }
 
-        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.16)
+        rexZoom(pen, aboutX: x, groundY: gy, factor: 1.16 - 0.074 * air * sin(.pi * airT))
 
         // Spray thrown off the tail at the lip, a fan of droplets that rise
         // and fall on their own arcs. Bigger and further under load.
@@ -3095,7 +2926,7 @@ private extension Visualizer {
     /// ends and wobbles, the arms tremble and the rex sweats — and every
     /// change of direction squashes the body with the head a beat behind.
     func drawLift(time: Double, energy: Double, pen: Pen) {
-        // Flipped y-down like the other characters; see drawRex.
+        // Flipped y-down like the other characters; as in Pen.normalized().
         pen.context.translateBy(x: 0, y: pen.rect.height)
         pen.context.scaleBy(x: 1, y: -1)
 
@@ -3113,17 +2944,18 @@ private extension Visualizer {
             impact = phi < 0.22 ? sin(.pi * (phi - 0.14) / 0.08) : 0
         } else if phi < 0.58 {
             press = 1 - smoothstep((phi - 0.46) / 0.12)
-            impact = phi > 0.54 ? sin(.pi * (phi - 0.54) / 0.08) * 0.8 : 0
+            impact = pulse(phi, 0.54, 0.62) * 0.8
         } else if phi < 0.80 {
             squat = smoothstep((phi - 0.58) / 0.22)
+            impact = pulse(phi, 0.54, 0.62) * 0.8
         } else {
             // Out of the hole fast, easing into the top.
             let t = (phi - 0.80) / 0.20
-            squat = 1 - (1 - pow(1 - t, 2.2))
+            squat = pow(1 - t, 2.2)
         }
         let holding = phi > 0.14 && phi < 0.46
-        let strain = holding ? pow(energy, 1.5) : 0
-        let tremble = strain * 0.010 * h * sin(2 * .pi * time * 11.3)
+        let strain = pow(energy, 1.5) * ease(phi, 0.14, 0.22) * (1 - ease(phi, 0.41, 0.46))
+        let tremble = strain * 0.013 * h * sin(2 * .pi * time * 4.3)
 
         let x = 0.50 * w
         let body = CGPoint(x: x, y: 0.600 * h + 0.105 * h * squat + 0.012 * h * impact)
@@ -3145,7 +2977,7 @@ private extension Visualizer {
         let headLag = 0.030 * max(0, lagSquat - squat) + 0.022 * impact
         let neckTop = off(0.060, -0.150)
         let rackY = neckTop.y + 0.010 * h
-        let lockY = body.y - (0.43 - 0.02 * energy) * h
+        let lockY = body.y - (0.368 - 0.024 * energy) * h
         let barY = lerp(rackY, lockY, press) + tremble
         let barX = x + lerp(-0.010, 0.030, press) * h
 

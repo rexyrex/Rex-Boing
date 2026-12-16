@@ -9,6 +9,7 @@
 #
 #   visual   the CALayer drawing path draws every rex pixel-identically to a
 #            direct render, flipped and unflipped
+#   motion  mid-move load changes, restarts, and the runner’s ground speed
 #   ink      the load colour ramp holds its resting green (or Monochrome's
 #            label colour) to the threshold and walks orange → red without a
 #            step or a grey; the green reads on either menu bar
@@ -40,7 +41,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PURE=(visual ink readout clock power lineage wire mcp update)
+PURE=(visual motion ink readout clock power lineage wire mcp update)
 LIVE=(ledger metrics engine)
 
 if [ $# -eq 0 ]; then
@@ -65,6 +66,8 @@ sources_for() {
     case "$1" in
         visual)
             echo RexBoing/StatusBar/Visualizer.swift RexBoing/StatusBar/VisualCanvas.swift ;;
+        motion)
+            echo RexBoing/StatusBar/Visualizer.swift ;;
         ink)
             echo RexBoing/UI/Theme.swift RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift \
                  RexBoing/Metrics/Format.swift ;;

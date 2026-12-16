@@ -236,16 +236,16 @@ a skipping rope that whips right round the figure every hop and goes twice
 round past two-thirds; a bungee drop from above the bar that boops the floor
 nose-first on every bounce; a sneeze wound up over half the cycle and let go
 all at once, hard enough under load to blow the rex off its feet; and a
-skateboard run — push, ollie, kick-turn — whose ollie spins the deck a full
-turn past two-thirds. Four more take a prop: wings, for a long glide and one
+skateboard run — push, ollie, catch and pivot — with a full kickflip past
+two-thirds. Four more take a prop: wings, for a long glide and one
 hard downstroke that turn into a fire run under load; a blade, wound up and
 swung in a lunge that leaves a crescent smear, and past two-thirds a hopping
 whirlwind slash; a surfboard on a rolling swell, spray off the lip and an air
 with a full rotation once the swell is big enough; and a barbell — press,
-wobbling lockout, squat, drive — whose plates grow with the load. All of them
-are pure functions of `(time, load)` on the same colour ramp and pace curve,
-eyes blinked on a deterministic clock, and one headless check covers the lot. Everything below is drawn by the same
-code that draws the menu bar, at the same proportions
+wobbling lockout, squat, drive — whose plates grow with the load. All sixteen
+share a colour ramp and blink on a predictable clock, with an occasional
+double blink. Once a rex starts a flip, it finishes even if the load drops.
+The gallery uses the menu bar's drawing code and proportions
 (`Tools/render-animations.sh` makes the animation, `Tools/render-figures.swift`
 the sheet):
 
@@ -595,10 +595,10 @@ and amplitude are read straight off that sample visibly jolts every time one
 lands. The drawing follows an exponentially smoothed load with a half-second
 time constant, so the pace glides between samples instead of stepping at them.
 
-The drawing is a pure function of `(time, load)` — no accumulated state, no
-random numbers. Which means any frame can be reproduced exactly, off screen, and
-the figures above are rendered by the same code the menu bar runs rather than
-screenshotted from it.
+Each live view keeps its own `Visualizer.Motion`. It tracks the ground under
+the runner's feet and picks each trick at the start of the move, so a CPU
+spike halfway through a jump can't turn it into half a backflip. The gallery
+replays the same motion off screen. A single still only needs time and load.
 
 It also means the drawing path can be checked without a menu bar, which
 `Tools/visual-check.swift` does: it drives the real `CALayer` delegate for every
@@ -667,18 +667,18 @@ get the same local-only treatment over MCP; see [AI agents](#ai-agents-mcp).
 
 ### Checks
 
-There is no test target; instead `Tools/` holds eleven small programs that
-compile against the app's own source files and exercise them headlessly, and
-one script that runs them all:
+`Tools/` holds thirteen small programs that compile against the app's own
+source files and exercise them headlessly. One script runs them all.
 
 ```bash
 Tools/check.sh          # everything
 Tools/check.sh --pure   # only the checks that never read live hardware (what CI runs)
-Tools/check.sh visual   # one by name: visual ink readout clock power wire mcp update ledger metrics engine
+Tools/check.sh visual motion   # run just the drawing and animation checks
 ```
 
-Eight are deterministic and must pass everywhere: the drawing path, the colour
-ramp, the readout widths, the history buffers (per sample and per minute) and
+Ten run without live hardware. They cover drawing, changes in load during
+tricks, ground speed, the colour ramp, readout widths, process ancestry,
+the history buffers (per sample and per minute) and
 ledger against a synthetic timeline, the energy meter against synthetic
 publication schedules, the Rex Boing Remote wire format in both directions,
 the MCP server's protocol, tool schemas and payloads held to its conventions,
@@ -837,12 +837,12 @@ figures and animations.
 1. Add a case to `Visualizer`, with its `name`, its one-line `detail`, and
    its `idleRate` and `maxRate` (cycles a second at rest and flat out).
 2. Write its `draw…(time:energy:pen:)` function and add it to the switch in
-   `draw`. It must be a pure function of time and load: no stored state and
-   no random numbers, so any frame can be reproduced exactly.
+   `draw`. Keep it reproducible from time, load and the motion sample.
+   If a trick needs a decision at launch, put it in `Visualizer.Motion`.
 3. Move the whole silhouette — bounce, travel, rotation, squash. At nineteen
    points tall, limb motion alone does not read. Save the big move for past
    two-thirds load, the way the others do.
-4. Run `Tools/check.sh visual`, regenerate `docs/rexes.png` and the
+4. Run `Tools/check.sh visual motion`, regenerate `docs/rexes.png` and the
    animations, and add it to the gallery list in `docs/index.html` so the
    website shows it too. A GIF of it in the pull request helps.
 

@@ -113,11 +113,13 @@ enum RenderFrames {
         let w = Int(ceil(size.width * scale)), h = Int(ceil(size.height * scale))
         let frames = Int((dur * fps).rounded())
         var clock = t0
+        var motion = Visualizer.Motion()
         let dt = 1 / fps
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         for f in 0..<frames {
             let t = Double(f) * dt
             let l = load(at: t, keys)
+            motion.advance(visual, time: clock, load: l)
             guard let cg = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             else { exit(1) }
@@ -133,10 +135,10 @@ enum RenderFrames {
                 }
                 cg.translateBy(x: layout.visual.minX, y: layout.visual.minY)
                 visual.draw(in: cg, rect: CGRect(origin: .zero, size: layout.visual.size),
-                            time: clock, load: l, color: ink(l))
+                            time: clock, load: l, color: ink(l), motion: motion)
             } else {
                 visual.draw(in: cg, rect: CGRect(origin: .zero, size: canvas),
-                            time: clock, load: l, color: ink(l))
+                            time: clock, load: l, color: ink(l), motion: motion)
             }
             cg.restoreGState()
             let image = cg.makeImage()!

@@ -489,6 +489,7 @@ private struct LevelTrack: View {
 /// A mutable box for the mascot's clock, held in `@State` for its lifetime and
 /// written from inside the render — advancing it must not invalidate anything.
 private final class MascotClock {
+    var motion = Visualizer.Motion()
     var last: Date?
     var time: Double = 0
     var load: Double = 0
@@ -547,7 +548,7 @@ public struct RexMascot: View {
                     cg.scaleBy(x: 1, y: -1)
                     visualizer.draw(
                         in: cg, rect: CGRect(origin: .zero, size: size),
-                        time: frame.0, load: frame.1, color: ink)
+                        time: frame.0, load: frame.1, color: ink, motion: moves ? clock.motion : nil)
                 }
             }
         }
@@ -572,6 +573,7 @@ public struct RexMascot: View {
             visualizer.rate(forLoad: clock.load, speedFactor: speedFactor),
             frameRate / Visualizer.minimumFramesPerCycle)
         clock.time += pace * delta
+        clock.motion.advance(visualizer, time: clock.time, load: clock.load)
         return (clock.time, clock.load)
     }
 }
