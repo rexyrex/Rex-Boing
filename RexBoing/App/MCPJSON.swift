@@ -132,13 +132,19 @@ extension JSONValue {
     }
 
     static func parse(_ data: Data) throws -> JSONValue {
-        let object: Any
-        do {
-            object = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-        } catch {
-            throw ParseError(description: "Not valid JSON.")
+        // In a pool of its own: JSONSerialization autoreleases the strings,
+        // dictionaries and numbers it builds, and the bridge's reading loop
+        // has no run loop to drain them, so it kept every one for as long as
+        // the agent's session lasted.
+        try autoreleasepool {
+            let object: Any
+            do {
+                object = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+            } catch {
+                throw ParseError(description: "Not valid JSON.")
+            }
+            return JSONValue(foundation: object)
         }
-        return JSONValue(foundation: object)
     }
 
     static func parse(_ text: String) throws -> JSONValue {

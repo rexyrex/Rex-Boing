@@ -388,43 +388,56 @@ enum MCPBridge {
         }
 
         func serve() {
-            while let line = readLine(strippingNewline: true) {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                switch MCPSession.handle(Data(trimmed.utf8)) {
-                case .respond(let message):
-                    write(message)
-                case .ignore:
-                    break
-                case .cancel(let id):
-                    let key = id.serializedString()
-                    state.lock()
-                    // Only for a call still waiting: a late cancellation of
-                    // one already answered has nothing left to stop.
-                    if inFlight.contains(key) { cancelled.insert(key) }
-                    state.unlock()
-                case .call(let call):
-                    let key = call.id.serializedString()
-                    state.lock()
-                    inFlight.insert(key)
-                    state.unlock()
-                    calls.async(group: pending) { [self] in
-                        let result = relay.perform(tool: call.name, arguments: call.arguments) {
-                            self.isCancelled(key)
-                        }
-                        state.lock()
-                        inFlight.remove(key)
-                        let wasCancelled = cancelled.remove(key) != nil
-                        state.unlock()
-                        // A cancelled request gets no answer at all.
-                        if !wasCancelled { write(MCPSession.response(to: call, result: result)) }
-                    }
+            // One pool per message: this loop runs for the agent session's
+            // whole life with no run loop to drain one, and what Foundation
+            // autoreleased while a message was read and answered stayed until
+            // the session ended, about 2.6 KB a message.
+            var open = true
+            while open {
+                open = autoreleasepool {
+                    guard let line = readLine(strippingNewline: true) else { return false }
+                    receive(line)
+                    return true
                 }
             }
             // End of input is the client's way of saying goodbye. Calls
             // already read are finished, within their own deadlines, so a
             // scripted session piped in whole still gets every answer.
             pending.wait()
+        }
+
+        private func receive(_ line: String) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            switch MCPSession.handle(Data(trimmed.utf8)) {
+            case .respond(let message):
+                write(message)
+            case .ignore:
+                break
+            case .cancel(let id):
+                let key = id.serializedString()
+                state.lock()
+                // Only for a call still waiting: a late cancellation of
+                // one already answered has nothing left to stop.
+                if inFlight.contains(key) { cancelled.insert(key) }
+                state.unlock()
+            case .call(let call):
+                let key = call.id.serializedString()
+                state.lock()
+                inFlight.insert(key)
+                state.unlock()
+                calls.async(group: pending) { [self] in
+                    let result = relay.perform(tool: call.name, arguments: call.arguments) {
+                        self.isCancelled(key)
+                    }
+                    state.lock()
+                    inFlight.remove(key)
+                    let wasCancelled = cancelled.remove(key) != nil
+                    state.unlock()
+                    // A cancelled request gets no answer at all.
+                    if !wasCancelled { write(MCPSession.response(to: call, result: result)) }
+                }
+            }
         }
 
         private func isCancelled(_ key: String) -> Bool {
