@@ -98,8 +98,11 @@ enum MCPBridge {
           \(MCPIdentity.claudeCodeCommand)
           \(MCPIdentity.codexCommand)
 
-        Antigravity has no such command. Add this to \(AntigravityConfig.displayPath)
-        (Settings › General › AI agents can do it for you), then restart Antigravity:
+        Antigravity and Claude Desktop have no such command. Add this to
+        \(AntigravityConfig.displayPath) for Antigravity, or to
+        \(ClaudeDesktopConfig.displayPath) for
+        Claude Desktop (Settings › General › AI agents can do either for you), then restart
+        that app:
         \(MCPIdentity.antigravityServer.snippet.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n"))
         """
         emit(text + "\n", to: status == 0 ? .standardOutput : .standardError)

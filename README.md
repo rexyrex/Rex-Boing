@@ -72,7 +72,7 @@ Settings › General turns that off. It downloads and installs nothing itself
   power, battery health, and every app holding off sleep.
 - **Every sensor.** Per-core load and clocks, all 186 temperature sensors on an
   M1 Pro, fans, memory pressure, swap, network and disk.
-- **Ask your AI agent.** Claude Code, Codex, Antigravity and other agents can
+- **Ask your AI agent.** Claude Code, Codex, Antigravity, Claude Desktop and other agents can
   read the same numbers over MCP: what is hogging the CPU, what that spike was, how hot it
   got this afternoon. See [AI agents](#ai-agents-mcp).
 - **Nothing extra running.** No helper tool, no `sudo`, no permission prompts,
@@ -136,6 +136,12 @@ it yourself:
 
 Then restart Antigravity, which reads the file only when it starts; the
 server shows under Plugins › Installed › MCP Servers.
+
+Claude Desktop works the same way, from its own file:
+`~/Library/Application Support/Claude/claude_desktop_config.json` takes the
+same entry inside `mcpServers`, and *Add to Claude Desktop* puts it there.
+Restart Claude Desktop afterwards; the server shows under Settings ›
+Developer.
 
 Any other MCP client takes the same command. From a shell, `mcp --help` prints
 these, `tools` lists the tools, and `call get_snapshot '{"sections":["cpu"]}'`

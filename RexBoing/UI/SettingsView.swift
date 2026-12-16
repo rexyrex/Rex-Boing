@@ -72,13 +72,14 @@ struct SettingsView: View {
 
             Section("AI agents") {
                 Toggle("Let AI agents read this Mac's readings", isOn: $preferences.mcpEnabled)
-                Text("Agents such as Claude Code, Codex and Antigravity can ask Rex Boing over MCP for its readings, top processes and recent history: read-only, on this Mac, and nothing runs until an agent asks. Register it with the command for yours, or add it to Antigravity's list.")
+                Text("Agents such as Claude Code, Codex, Antigravity and Claude Desktop can ask Rex Boing over MCP for its readings, top processes and recent history: read-only, on this Mac, and nothing runs until an agent asks. Register it with the command for yours, or add it to Antigravity's or Claude Desktop's list.")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                 if preferences.mcpEnabled {
                     RegistrationCommand(agent: "Claude Code", command: MCPIdentity.claudeCodeCommand)
                     RegistrationCommand(agent: "Codex", command: MCPIdentity.codexCommand)
-                    AntigravityRegistration(server: MCPIdentity.antigravityServer)
+                    ConfigFileRegistration(host: .antigravity, server: MCPIdentity.antigravityServer)
+                    ConfigFileRegistration(host: .claudeDesktop, server: MCPIdentity.antigravityServer)
                 }
             }
 
@@ -331,12 +332,31 @@ private struct RegistrationCommand: View {
     }
 }
 
-/// Antigravity's entry. Antigravity has no command that adds a server, so
-/// the entry is shown to copy, and Add to Antigravity puts it in
-/// Antigravity's file for the person, keeping everything else there. The
-/// file is only read to show where it stands, and written only by that
-/// button.
-private struct AntigravityRegistration: View {
+/// The entry for an agent that has no command to add a server with, only a
+/// file it reads when it starts: Antigravity and Claude Desktop. The entry is
+/// shown to copy, and Add puts it in that agent's file for the person,
+/// keeping everything else there. The file is only read to show where it
+/// stands, and written only by that button.
+private struct ConfigFileRegistration: View {
+    /// One such agent: its name, its file, and where it lists its servers.
+    struct Host {
+        var name: String
+        var displayPath: String
+        var fileURL: URL
+        var listedUnder: String
+
+        static var antigravity: Host {
+            Host(name: "Antigravity", displayPath: AntigravityConfig.displayPath,
+                 fileURL: AntigravityConfig.fileURL, listedUnder: "Plugins › Installed › MCP Servers")
+        }
+
+        static var claudeDesktop: Host {
+            Host(name: "Claude Desktop", displayPath: ClaudeDesktopConfig.displayPath,
+                 fileURL: ClaudeDesktopConfig.fileURL, listedUnder: "Settings › Developer")
+        }
+    }
+
+    let host: Host
     let server: AntigravityConfig.Server
     @State private var state: AntigravityConfig.State = .missing
     @State private var lastAction: Action?
@@ -351,7 +371,7 @@ private struct AntigravityRegistration: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Antigravity")
+                Text(host.name)
                 Spacer(minLength: 4)
                 Button(addTitle) { add() }
                     .controlSize(.small)
@@ -375,8 +395,8 @@ private struct AntigravityRegistration: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear(perform: refresh)
-        // The file may have been changed elsewhere meanwhile: by Antigravity,
-        // or by hand.
+        // The file may have been changed elsewhere meanwhile: by the agent
+        // itself, or by hand.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refresh()
         }
@@ -387,14 +407,16 @@ private struct AntigravityRegistration: View {
         }
     }
 
-    private var path: String { AntigravityConfig.displayPath }
-    private let restart = "Antigravity reads the file only when it starts, so restart it; the server then shows under Plugins › Installed › MCP Servers."
+    private var path: String { host.displayPath }
+    private var restart: String {
+        "\(host.name) reads the file only when it starts, so restart it; the server then shows under \(host.listedUnder)."
+    }
 
     private var addTitle: String {
         switch state {
         case .added: return "Added"
         case .elsewhere: return "Update"
-        case .missing, .unreadable: return "Add to Antigravity"
+        case .missing, .unreadable: return "Add to \(host.name)"
         }
     }
 
@@ -414,24 +436,24 @@ private struct AntigravityRegistration: View {
             return "\(path) \(failure), so Rex Boing leaves it as it is. Copy the entry and paste it in yourself."
         case .added:
             return lastAction == .added
-                ? "Added to \(path). Restart Antigravity to pick it up; it then shows under Plugins › Installed › MCP Servers."
-                : "Already in \(path). If Antigravity doesn't list \(server.name) under Plugins › Installed › MCP Servers, restart it."
+                ? "Added to \(path). Restart \(host.name) to pick it up; it then shows under \(host.listedUnder)."
+                : "Already in \(path). If \(host.name) doesn't list \(server.name) under \(host.listedUnder), restart it."
         case _ where lastAction == .copied:
             return "Copied. Paste it into \(path), inside mcpServers if other servers are there. \(restart)"
         case .elsewhere(let command):
             return "\(path) has \(server.name) running \(command). Update points it at this copy and keeps everything else in the file."
         case .missing:
-            return "Antigravity has no command for this. Add to Antigravity puts the entry in \(path) and keeps everything else there; or copy it in yourself. \(restart)"
+            return "\(host.name) has no command for this. Add to \(host.name) puts the entry in \(path) and keeps everything else there; or copy it in yourself. \(restart)"
         }
     }
 
     private func refresh() {
-        state = AntigravityConfig.state(of: server)
+        state = AntigravityConfig.state(of: server, at: host.fileURL)
     }
 
     private func add() {
         do {
-            try AntigravityConfig.add(server)
+            try AntigravityConfig.add(server, at: host.fileURL)
             lastAction = .added
         } catch {
             lastAction = .failed("\(error)")

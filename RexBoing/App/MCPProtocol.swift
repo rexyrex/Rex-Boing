@@ -102,6 +102,7 @@ enum MCPIdentity {
 
     /// Antigravity has no command to register a server with, only a file it
     /// reads when it starts; this is the entry for it (see AntigravityConfig).
+    /// Claude Desktop's file takes the same entry (see ClaudeDesktopConfig).
     static var antigravityServer: AntigravityConfig.Server {
         AntigravityConfig.Server(name: serverName, command: executablePath, args: ["mcp"])
     }

@@ -501,6 +501,22 @@ struct MCPCheck {
               && MCPIdentity.antigravityServer.command == MCPIdentity.executablePath,
               "Antigravity: the entry runs this executable with mcp, under the server's name")
 
+        // Claude Desktop's file takes the same entry by the same code; only
+        // where it lives differs.
+        check(ClaudeDesktopConfig.fileURL.path.hasSuffix("/Library/Application Support/Claude/claude_desktop_config.json")
+              && ClaudeDesktopConfig.displayPath == "~/Library/Application Support/Claude/claude_desktop_config.json"
+              && ClaudeDesktopConfig.fileURL != AntigravityConfig.fileURL,
+              "Claude Desktop: its own file, in its Application Support folder")
+        let desktop = folder.appendingPathComponent("Claude/claude_desktop_config.json")
+        try? manager.createDirectory(at: desktop.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(#"{"preferences": {"sidebarMode": "chat"}, "mcpServers": {"other": {"command": "/bin/other"}}}"#.utf8).write(to: desktop)
+        check(AntigravityConfig.state(of: server, at: desktop) == .missing && added(desktop)
+              && AntigravityConfig.state(of: server, at: desktop) == .added
+              && json(desktop)?["preferences"] == ["sidebarMode": "chat"]
+              && json(desktop)?["mcpServers"]?["other"] == ["command": "/bin/other"]
+              && json(desktop)?["mcpServers"]?["rex-boing"] == entry,
+              "Claude Desktop: the entry is added beside its settings and its other servers")
+
         // No file, not even its folder.
         let fresh = folder.appendingPathComponent("fresh/.gemini/config/mcp_config.json")
         check(AntigravityConfig.state(of: server, at: fresh) == .missing, "Antigravity: no file is missing")
