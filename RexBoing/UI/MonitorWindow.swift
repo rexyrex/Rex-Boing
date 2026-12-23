@@ -579,8 +579,14 @@ final class MonitorWindowController: NSObject, NSWindowDelegate {
 /// item watches the same two notifications for the same reason.
 @MainActor
 final class DisplaySleepWatch {
-    private(set) var isAsleep = false
+    private(set) var isAsleep = DisplaySleepWatch.displaysAreAsleep
     private var observers: [NSObjectProtocol] = []
+
+    /// Whether they are asleep now, for whoever starts watching while they are.
+    static var displaysAreAsleep: Bool {
+        let display = CGMainDisplayID()
+        return display != kCGNullDirectDisplay && CGDisplayIsAsleep(display) != 0
+    }
 
     init(onChange: @escaping @MainActor @Sendable () -> Void) {
         let center = NSWorkspace.shared.notificationCenter

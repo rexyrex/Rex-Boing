@@ -98,7 +98,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         var refreshInterval: TimeInterval
 
         @MainActor init(_ preferences: Preferences) {
-            animation = preferences.animation
+            // Low Power Mode asks everything to do less; the character obliges
+            // by running as it does at Economical.
+            let thrifty = ProcessInfo.processInfo.isLowPowerModeEnabled && preferences.animation.isAnimated
+            animation = thrifty ? .economical : preferences.animation
             showVisualizer = preferences.showVisualizer
             visualizer = preferences.visualizer
             monochrome = preferences.monochromeMenuBar
@@ -331,6 +334,16 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             MainActor.assumeIsolated { self?.engine.noteSystemWake() }
         })
 
+        // So can Low Power Mode, by hand or by the battery running down.
+        observers.append(NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refresh(self.engine.snapshot, force: true)
+            }
+        })
+
         // Reduce Motion can be toggled while the app is running.
         observers.append(center.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
@@ -399,6 +412,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                     self.refresh(self.engine.snapshot, force: true)
                 }
             }
+
+        // Started with the displays already off — by a login item, an install
+        // that ran overnight, an agent's question — there is no notification
+        // to come until they next go to sleep.
+        if DisplaySleepWatch.displaysAreAsleep { setPaused(true) }
     }
 
     private func setPaused(_ paused: Bool) {
