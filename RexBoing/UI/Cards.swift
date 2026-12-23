@@ -400,7 +400,10 @@ public struct ThermalCard: View {
             accent: Palette.thermal, title: "Thermals", symbol: "thermometer.medium",
             trailing: thermal.thermalState.label
         ) {
-            if thermal.sensors.isEmpty {
+            // A server watched for its vitals sends its temperatures without
+            // the sensors behind them.
+            if thermal.sensors.isEmpty, thermal.peakCelsius == nil,
+               thermal.cpuCelsius == nil, thermal.socCelsius == nil {
                 Text("This \(machineNoun) exposes no readable temperature sensors.")
                     .metricLabel()
             } else {
