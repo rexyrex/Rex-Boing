@@ -331,9 +331,11 @@ it is open, and optionally kept on top of everything else.
 - **A status line** with the sampling cadence, process and thread counts, and
   the operating system's own two verdicts: thermal state and memory pressure.
 
-It costs what the open dashboard costs, and only while it can be seen:
-minimised, fully covered or on another Space it stops redrawing and hands the
-detailed sampling back. Settings → General can open it at launch.
+Everything in it moves: a new reading glides in over the time until the next
+one, bars ease to their level and numbers roll. Reduce Motion in System
+Settings turns that off. It costs about what the open dashboard costs, and only
+while it can be seen: minimised, fully covered or on another Space it stops
+redrawing and hands the detailed sampling back. Settings → General can open it at launch.
 
 **Process breakdown** (click any graph)
 
@@ -570,6 +572,25 @@ One consequence worth knowing: a layer's contents are not template-rendered, so
 monochrome mode draws in `labelColor` directly instead of drawing black and
 letting AppKit tint it. Same result, one less thing happening per frame.
 
+### Graphs that glide
+
+The open dashboard and the Monitor window move all the time, and cost less than
+they did when they stood still. On an M5 Ultra with a two-second refresh, the
+open Monitor window went from 9.9% of a core in 1.5.1 to 6.3% in 1.6, and from
+484 MB of memory to 105 MB.
+
+The rule that got it there: nothing that changes with every reading is animated
+by SwiftUI. A graph is drawn once per reading, into a layer, with room for one
+more step at its edge; Core Animation then slides that finished picture left
+until the next one is due, and the app does no work for the frames in between.
+Bars and headline numbers are layers too, each easing or rolling to its next
+value on its own. A SwiftUI `.animation` on any one of them re-evaluates and
+lays out the whole window sixty times a second for as long as it runs.
+
+The memory came from the character in the header, which was a SwiftUI `Canvas`
+in a `TimelineView`. Its frames were GPU surfaces, kept by the dozen. It is now
+drawn as the menu bar's is, below.
+
 ### Making it smooth
 
 Cheap frames are not the same as smooth ones, and three things had to change
@@ -667,7 +688,7 @@ get the same local-only treatment over MCP; see [AI agents](#ai-agents-mcp).
 
 ### Checks
 
-`Tools/` holds thirteen small programs that compile against the app's own
+`Tools/` holds fourteen small programs that compile against the app's own
 source files and exercise them headlessly. One script runs them all.
 
 ```bash
@@ -676,8 +697,8 @@ Tools/check.sh --pure   # only the checks that never read live hardware (what CI
 Tools/check.sh visual motion   # run just the drawing and animation checks
 ```
 
-Ten run without live hardware. They cover drawing, changes in load during
-tricks, ground speed, the colour ramp, readout widths, process ancestry,
+Eleven run without live hardware. They cover drawing, how the graphs glide
+from one reading to the next, changes in load during tricks, ground speed, the colour ramp, readout widths, process ancestry,
 the history buffers (per sample and per minute) and
 ledger against a synthetic timeline, the energy meter against synthetic
 publication schedules, the Rex Boing Remote wire format in both directions,
@@ -775,7 +796,8 @@ code out of this app and this repository is what keeps that easy to check.
 - Fan rows are hidden on fanless Macs; GPU rows are hidden where no accelerator
   reports statistics. Nothing is faked.
 - Reduce Motion is honoured — the visualiser holds a still frame.
-- The animation pauses while the display is asleep.
+- The animation pauses while the display is asleep, and eases off in Low Power
+  Mode.
 
 ### RexBoingKit
 
