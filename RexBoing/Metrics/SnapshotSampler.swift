@@ -58,7 +58,9 @@ public final class SnapshotSampler: @unchecked Sendable {
     /// Detailed cards and live process consumers are separate: the process
     /// inspector needs a fresh table, but it does not need a 190-sensor thermal
     /// pass simply because it was opened from the dashboard.
-    public var detailedMetricsVisible = false
+    public var detailedMetricsVisible = false {
+        didSet { if detailedMetricsVisible, !oldValue { power?.primeClocks() } }
+    }
     public var liveProcessSampling = false
     public var menuPowerReadoutVisible = false
     public var forceProcessSample = false
@@ -89,9 +91,16 @@ public final class SnapshotSampler: @unchecked Sendable {
     /// power is sampled at the user's cadence while visible and at a slower
     /// cadence solely to retain background history otherwise.
     private var lastPowerSampleUptime: TimeInterval?
+    private var lastSystemPowerSampleUptime: TimeInterval?
     private var cachedPower = IOReportSampler.Reading()
     private var cachedSystemPower = SystemPowerSampler.Reading()
     private let backgroundPowerInterval: TimeInterval = 2
+    /// The same for a pass that is dear and that nothing reads for now: with a
+    /// rail that measures the whole machine, the history, the menu bar and the
+    /// stats broadcast all show that, and IOReport's share of it is only for
+    /// the cards. Not stopped altogether, or the first tick with a dashboard
+    /// open would have no baseline to measure the CPU's power from.
+    private let sparePowerInterval: TimeInterval = 10
 
     /// How often processes are re-enumerated when nobody is looking. `nil`
     /// stops the background scan altogether, leaving the table to live
@@ -162,6 +171,7 @@ public final class SnapshotSampler: @unchecked Sendable {
             // mounted volume) is refreshed immediately after wake.
             lastBatterySampleUptime = nil
             lastPowerSampleUptime = nil
+            lastSystemPowerSampleUptime = nil
             lastSleepSampleUptime = nil
             // Energy is metered between publications, not ticks, so the
             // meters carry a baseline of their own that the gap has broken.
@@ -200,11 +210,14 @@ public final class SnapshotSampler: @unchecked Sendable {
         }
         next.sleep = cachedSleep
 
+        if shouldSampleSystemPower(uptime: uptime) {
+            cachedSystemPower = systemPower?.sample() ?? SystemPowerSampler.Reading()
+            lastSystemPowerSampleUptime = uptime
+        }
         if shouldSamplePower(uptime: uptime) {
             let powerInterval = lastPowerSampleUptime.map { uptime - $0 } ?? interval
             cachedPower = power?.sample(
                 interval: powerInterval, clocks: detailedMetricsVisible) ?? IOReportSampler.Reading()
-            cachedSystemPower = systemPower?.sample() ?? SystemPowerSampler.Reading()
             lastPowerSampleUptime = uptime
         }
         next.power = cachedPower.power
@@ -373,9 +386,22 @@ public final class SnapshotSampler: @unchecked Sendable {
         return elapsed >= background - Cadence.slack
     }
 
-    private func shouldSamplePower(uptime: TimeInterval) -> Bool {
-        guard power != nil || systemPower != nil else { return false }
+    private func shouldSampleSystemPower(uptime: TimeInterval) -> Bool {
+        guard systemPower != nil else { return false }
         return detailedMetricsVisible || menuPowerReadoutVisible
-            || Cadence.isDue(lastPowerSampleUptime, every: backgroundPowerInterval, at: uptime)
+            || Cadence.isDue(lastSystemPowerSampleUptime, every: backgroundPowerInterval, at: uptime)
+    }
+
+    private func shouldSamplePower(uptime: TimeInterval) -> Bool {
+        guard let power else { return false }
+        if detailedMetricsVisible { return true }
+        // The readout shows the whole machine's draw, which is the rail's
+        // where there is one.
+        let railLeads = cachedSystemPower.systemTotalWatts != nil
+        if menuPowerReadoutVisible, !railLeads { return true }
+        return Cadence.isDue(
+            lastPowerSampleUptime,
+            every: railLeads && power.isCostly ? sparePowerInterval : backgroundPowerInterval,
+            at: uptime)
     }
 }

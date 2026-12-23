@@ -309,6 +309,23 @@ final class IOReportSampler {
         needsRebaseline = true
     }
 
+    /// Whether a pass here is dear, and worth taking less often while nothing
+    /// is on screen: the M5 Ultra's feeds are many times the size of the chips'
+    /// before it.
+    var isCostly: Bool { clockFeed != nil && !clocksOnEveryPass }
+
+    /// Takes a baseline for the CPU clocks, for a dashboard that is opening.
+    /// Where reading them is dear they are read only while one is open, so the
+    /// last baseline is as old as the last one, and the first pass would have
+    /// nothing to measure from: no clocks until the second.
+    func primeClocks() {
+        guard isCostly, var feed = clockFeed else { return }
+        guard let sample = createSamples(feed.subscription, feed.channels, nil)?.takeRetainedValue()
+        else { return }
+        feed.baseline = (sample, ProcessInfo.processInfo.systemUptime)
+        clockFeed = feed
+    }
+
     /// One power pass. `clocks` says whether a CPU clock is on screen; where
     /// reading the clusters' states is dear, it is the only time they are read.
     func sample(interval: TimeInterval, clocks wantsClocks: Bool = true) -> Reading {
