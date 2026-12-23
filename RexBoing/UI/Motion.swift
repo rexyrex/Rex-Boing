@@ -337,7 +337,12 @@ public final class PulseNSView: NSView {
 /// is attached. With a mouse, macOS gives a scroll view a permanent track, and
 /// in a panel laid out to the point that pushes every card off centre.
 private struct OverlayScrollers: NSViewRepresentable {
+    /// The style was changed after the content had been laid out for another.
+    var changed: () -> Void
+
     final class Finder: NSView {
+        var changed: () -> Void = {}
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
@@ -358,16 +363,37 @@ private struct OverlayScrollers: NSViewRepresentable {
         @objc func apply() {
             guard let scroll = enclosingScrollView, scroll.scrollerStyle != .overlay else { return }
             scroll.scrollerStyle = .overlay
+            // Not from inside the update this may be running in.
+            DispatchQueue.main.async { [changed] in changed() }
         }
     }
 
-    func makeNSView(context: Context) -> Finder { Finder() }
+    func makeNSView(context: Context) -> Finder {
+        let view = Finder()
+        view.changed = changed
+        return view
+    }
+
     func updateNSView(_ view: Finder, context: Context) { view.apply() }
+}
+
+private struct OverlayScrolling: ViewModifier {
+    /// How often the style has been changed under the content.
+    @State private var changes = 0
+
+    func body(content: Content) -> some View {
+        content
+            // SwiftUI leaves the content room for a permanent track until it
+            // next lays it out, which for a list that seldom changes can be
+            // never. Another height, by less than can be seen, is a reason to.
+            .padding(.bottom, changes.isMultiple(of: 2) ? 0 : 0.01)
+            .background(OverlayScrollers { changes += 1 }.frame(width: 0, height: 0))
+    }
 }
 
 extension View {
     /// Put on a scroll view's content: gives it overlay scrollers.
     public func overlayScrollers() -> some View {
-        background(OverlayScrollers().frame(width: 0, height: 0))
+        modifier(OverlayScrolling())
     }
 }
