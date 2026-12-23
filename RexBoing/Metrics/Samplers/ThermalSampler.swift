@@ -333,6 +333,22 @@ final class ThermalSampler {
     /// several degrees. So the two key spaces are kept strictly apart.
     private static let isAppleSilicon = HostInfo.current.isAppleSilicon
 
+    /// Whether there is a battery for a `TB…` sensor to be in. A desktop's SMC
+    /// publishes keys by that prefix too — a Mac Studio has three — and they
+    /// sit on the board, so without one they are nobody's battery temperature.
+    ///
+    /// Asked of the battery's own driver, which is there on a desktop as well
+    /// and says that nothing is installed.
+    private static let hasBattery: Bool = {
+        let service = IOServiceGetMatchingService(
+            kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        guard service != 0 else { return false }
+        defer { IOObjectRelease(service) }
+        let installed = IORegistryEntryCreateCFProperty(
+            service, "BatteryInstalled" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+        return installed as? Bool ?? true
+    }()
+
     private static func category(for key: String) -> SensorCategory {
         guard key.count >= 2 else { return .other }
         let prefix = String(key.prefix(2))
@@ -342,7 +358,7 @@ final class ThermalSampler {
             case "Tp", "Te": return .cpu      // Performance / efficiency clusters
             case "Tg": return .gpu
             case "Tm": return .memory         // Memory controller
-            case "TB": return .battery
+            case "TB": return hasBattery ? .battery : .other
             case "TH": return .storage        // NAND
             case "Ts": return .ambient        // Enclosure skin
             case "Ta": return .ambient        // Airflow
@@ -354,7 +370,7 @@ final class ThermalSampler {
         switch prefix {
         case "TC": return .cpu                // Intel CPU package / die
         case "TG": return .gpu
-        case "TB": return .battery
+        case "TB": return hasBattery ? .battery : .other
         case "TA": return .ambient
         case "TS", "Ts": return .ambient
         case "TH", "TN": return .storage
