@@ -738,6 +738,8 @@ enum MCPPayload {
     struct StatusInputs {
         var snapshot: Snapshot
         var hasSample: Bool
+        /// Whether any reading since launch has carried a CPU clock.
+        var hasSeenCPUClocks: Bool
         var samplingInterval: TimeInterval
         var samplingPaused: Bool
         var leaseRemaining: TimeInterval?
@@ -791,9 +793,10 @@ enum MCPPayload {
             sources["temperatureSensors"] = .bool(!snapshot.thermal.sensors.isEmpty)
             sources["fans"] = .bool(!snapshot.thermal.fans.isEmpty)
             sources["power"] = .bool(snapshot.power.hasAny)
-            // Either cluster: one that sat idle through the window has no
-            // clock to average, which is not a missing source.
-            sources["cpuClocks"] = .bool(snapshot.cpu.performanceClockMHz != nil || snapshot.cpu.efficiencyClockMHz != nil)
+            // Since launch, not in this reading: a cluster that sat idle
+            // through the window has no clock to average, which is not a
+            // missing source.
+            sources["cpuClocks"] = .bool(inputs.hasSeenCPUClocks)
             sources["perProcessGPU"] = .bool(snapshot.processes.gpuAttributionAvailable)
             sources["battery"] = .bool(snapshot.battery.present)
         }

@@ -210,6 +210,7 @@ final class MCPServer {
         return MCPPayload.StatusInputs(
             snapshot: engine.snapshot,
             hasSample: engine.hasReceivedFirstSample,
+            hasSeenCPUClocks: engine.hasSeenCPUClocks,
             samplingInterval: engine.samplingInterval,
             samplingPaused: engine.isSamplingPaused,
             leaseRemaining: holdingLease ? max(0, leaseUntil - uptime) : nil,

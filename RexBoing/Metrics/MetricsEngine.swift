@@ -64,9 +64,14 @@ final class MetricsEngine: ObservableObject {
     private var samplingPaused = false
     private var configuredInterval: TimeInterval = RefreshRate.fast.rawValue
     private var cancellables = Set<AnyCancellable>()
-    /// The pids the sampler's application catalogue currently holds, so a
-    /// change to the running set sends only what was added or removed.
-    private var cataloguedPIDs = Set<Int32>()
+    /// The apps the sampler's catalogue currently holds, so a change to the
+    /// running set sends only what was added or removed.
+    private var catalogued: [Int32: NSRunningApplication] = [:]
+    private var runningApplications: NSKeyValueObservation?
+    /// Whether any reading since launch has carried a CPU clock: a cluster that
+    /// sat idle, or a tick taken with nothing on screen, has none to report,
+    /// which is not a Mac without them.
+    private(set) var hasSeenCPUClocks = false
 
     init() {
         configureRunningApplicationCatalogue()
@@ -109,14 +114,10 @@ final class MetricsEngine: ObservableObject {
     /// dictionary lookup instead.
     private func configureRunningApplicationCatalogue() {
         let workspace = NSWorkspace.shared
-        let applications = workspace.runningApplications
-        var initial: [Int32: RunningApplicationMetadata] = [:]
-        initial.reserveCapacity(applications.count)
-        for application in applications {
-            initial[application.processIdentifier] = Self.metadata(for: application)
+        for application in workspace.runningApplications {
+            catalogued[application.processIdentifier] = application
         }
-        let catalogue = initial
-        cataloguedPIDs = Set(initial.keys)
+        let catalogue = catalogued.mapValues(Self.metadata)
         queue.async { [core] in core.replaceRunningApplications(catalogue) }
 
         // Key-value observation of the running set, not the launch and
@@ -127,31 +128,61 @@ final class MetricsEngine: ObservableObject {
         // when they started or removed when they quit, so their names
         // depended on whether they predated the app, and a recycled pid
         // inherited a dead app's name and bundle identifier.
-        workspace.publisher(for: \.runningApplications)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] applications in
-                guard let self else { return }
-                var current: [Int32: NSRunningApplication] = [:]
-                current.reserveCapacity(applications.count)
-                for application in applications {
-                    current[application.processIdentifier] = application
-                }
-                let removed = self.cataloguedPIDs.subtracting(current.keys)
-                let added = current
-                    .filter { !self.cataloguedPIDs.contains($0.key) }
-                    .map { ($0.key, Self.metadata(for: $0.value)) }
-                guard !removed.isEmpty || !added.isEmpty else { return }
-                self.cataloguedPIDs = Set(current.keys)
-                self.queue.async { [core = self.core] in
-                    for pid in removed {
-                        core.updateRunningApplication(pid: pid, metadata: nil)
-                    }
-                    for (pid, metadata) in added {
-                        core.updateRunningApplication(pid: pid, metadata: metadata)
-                    }
+        //
+        // Only what the change itself names is asked for its pid. AppKit
+        // forgets those between turns of the run loop, so going through the
+        // whole set again was a round trip to LaunchServices for each of a
+        // hundred and fifty apps — up to a tenth of a second of the main
+        // thread, every time a build started a compiler or a test ran.
+        runningApplications = workspace.observe(
+            \.runningApplications, options: [.new, .old]
+        ) { [weak self] _, change in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.runningApplicationsChanged(change) }
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated { self?.runningApplicationsChanged(change) }
                 }
             }
-            .store(in: &cancellables)
+        }
+    }
+
+    private func runningApplicationsChanged(
+        _ change: NSKeyValueObservedChange<[NSRunningApplication]>
+    ) {
+        var removed: [Int32] = []
+        var added: [Int32: NSRunningApplication] = [:]
+        switch change.kind {
+        case .insertion:
+            for application in change.newValue ?? [] { added[application.processIdentifier] = application }
+        case .removal:
+            for application in change.oldValue ?? [] {
+                let pid = application.processIdentifier
+                // An app that no longer knows its pid is found by itself, and
+                // a pid already handed on to another app stays that one's.
+                if pid > 0, catalogued[pid] == application {
+                    removed.append(pid)
+                } else if let held = catalogued.first(where: { $0.value == application })?.key {
+                    removed.append(held)
+                }
+            }
+        default:
+            var current: [Int32: NSRunningApplication] = [:]
+            for application in NSWorkspace.shared.runningApplications {
+                current[application.processIdentifier] = application
+            }
+            removed = catalogued.keys.filter { current[$0] == nil }
+            added = current.filter { catalogued[$0.key] == nil }
+        }
+        guard !removed.isEmpty || !added.isEmpty else { return }
+        for pid in removed { catalogued[pid] = nil }
+        catalogued.merge(added) { _, new in new }
+        let gone = removed
+        let arrived = added.mapValues(Self.metadata)
+        queue.async { [core] in
+            for pid in gone { core.updateRunningApplication(pid: pid, metadata: nil) }
+            for (pid, metadata) in arrived { core.updateRunningApplication(pid: pid, metadata: metadata) }
+        }
     }
 
     private static func metadata(
@@ -369,6 +400,9 @@ final class MetricsEngine: ObservableObject {
                     self.ticksPublished += 1
                 }
                 self.snapshot = snapshot
+                if snapshot.cpu.performanceClockMHz != nil || snapshot.cpu.efficiencyClockMHz != nil {
+                    self.hasSeenCPUClocks = true
+                }
                 // Recorded unconditionally, unlike the graph series. Those are
                 // rates over the tick's window, which a resync invalidates; the
                 // process table carries its own timestamp and its own window,

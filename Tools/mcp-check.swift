@@ -1107,7 +1107,7 @@ struct MCPCheck {
         sample.timestamp = now.addingTimeInterval(-10)
         minute.record(sample)
         let status = MCPPayload.status(MCPPayload.StatusInputs(
-            snapshot: richSnapshot(), hasSample: true, samplingInterval: 2, samplingPaused: false,
+            snapshot: richSnapshot(), hasSample: true, hasSeenCPUClocks: true, samplingInterval: 2, samplingPaused: false,
             leaseRemaining: 28, leaseStartedAt: now.addingTimeInterval(-2),
             detailedSamplingSince: now.addingTimeInterval(-1.5), messagesAnswered: 3,
             fineCoverage: (now.addingTimeInterval(-600), now, 300), minuteCoverage: minute.coverage,
@@ -1127,7 +1127,7 @@ struct MCPCheck {
         idlePerformance.timestamp = now.addingTimeInterval(-50)
         filling.record(idlePerformance)
         let idle = MCPPayload.status(MCPPayload.StatusInputs(
-            snapshot: idlePerformance, hasSample: true, samplingInterval: 1, samplingPaused: false,
+            snapshot: idlePerformance, hasSample: true, hasSeenCPUClocks: true, samplingInterval: 1, samplingPaused: false,
             leaseRemaining: nil, leaseStartedAt: nil, detailedSamplingSince: nil, messagesAnswered: 1,
             fineCoverage: nil, minuteCoverage: filling.coverage, processTables: [], runningSince: nil, pid: 123,
             executablePath: "/Applications/Rex Boing.app/Contents/MacOS/Rex Boing", now: midMinute))
@@ -1135,5 +1135,11 @@ struct MCPCheck {
               "the minute tier reaches now, not the end of the minute still filling")
         check(idle["sources"]?["cpuClocks"] == true,
               "an idle performance cluster does not make the CPU clocks a missing source")
+        let unseen = MCPPayload.status(MCPPayload.StatusInputs(
+            snapshot: idlePerformance, hasSample: true, hasSeenCPUClocks: false, samplingInterval: 1, samplingPaused: false,
+            leaseRemaining: nil, leaseStartedAt: nil, detailedSamplingSince: nil, messagesAnswered: 1,
+            fineCoverage: nil, minuteCoverage: nil, processTables: [], runningSince: nil, pid: 123,
+            executablePath: "/Applications/Rex Boing.app/Contents/MacOS/Rex Boing", now: midMinute))
+        check(unseen["sources"]?["cpuClocks"] == false, "a Mac that has never reported a clock says so")
     }
 }
