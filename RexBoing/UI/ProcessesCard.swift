@@ -52,6 +52,11 @@ public struct ProcessesCard: View {
         self.rowCount = rowCount
     }
 
+    /// Rows glide to their new places when the user asks for another ranking.
+    /// Not when a reading brings one: on a busy machine that is every second,
+    /// and it took SwiftUI a tenth of a core to keep the rows moving.
+    private static let reranking = Animation.smooth(duration: 0.3)
+
     @State private var metric: ProcessMetric = .cpu
     @State private var span: ProcessSpan = .live
     @State private var report: AppUsageReport?
@@ -61,7 +66,7 @@ public struct ProcessesCard: View {
             accent: metric.accent, title: "Top Processes", symbol: "list.bullet",
             trailing: trailing
         ) {
-            Picker("Rank by", selection: $metric.animation(.easeInOut(duration: 0.15))) {
+            Picker("Rank by", selection: $metric.animation(Self.reranking)) {
                 ForEach(ProcessMetric.allCases) { option in
                     Text(option.rawValue).tag(option)
                 }
@@ -72,7 +77,7 @@ public struct ProcessesCard: View {
             .accessibilityLabel("Rank by")
 
             if usage != nil {
-                Picker("Over", selection: $span.animation(.easeInOut(duration: 0.15))) {
+                Picker("Over", selection: $span.animation(Self.reranking)) {
                     ForEach(ProcessSpan.allCases) { option in
                         Text(option.label).tag(option)
                     }
@@ -185,6 +190,7 @@ private struct LiveProcessList: View {
                         metric: metric,
                         accent: metric.accent,
                         fraction: metric.value(of: row) / scale)
+                        .transition(.opacity)
                 }
             }
         }

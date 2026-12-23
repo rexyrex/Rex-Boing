@@ -60,6 +60,12 @@ enum RenderMonitor {
 
         print("sampling for \(Int(seconds)) s…")
         pump(seconds)
+        // The picture is of one reading: taken between two, once everything
+        // that moves to it has arrived.
+        let last = engine.snapshot.timestamp
+        let patience = Date().addingTimeInterval(5)
+        while engine.snapshot.timestamp == last, Date() < patience { pump(0.02) }
+        pump(0.7)
         guard engine.hasReceivedFirstSample else {
             print("engine produced no sample"); exit(1)
         }

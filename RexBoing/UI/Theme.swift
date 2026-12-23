@@ -449,11 +449,7 @@ public struct Card<Content: View>: View {
                         .minimumScaleFactor(0.75)
                 }
                 if let headline {
-                    Text(headline)
-                        .dashFont(15, weight: .bold, design: .rounded)
-                        .monospacedDigit()
-                        .foregroundStyle(accent)
-                        .lineLimit(1)
+                    RollingText(headline, size: style.scaled(15), color: accent, trailing: true)
                         .fixedSize()
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
@@ -469,11 +465,41 @@ public struct Card<Content: View>: View {
         // full height of its neighbour instead of stopping partway down.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(style.cardPadding)
-        .background(
-            RoundedRectangle(cornerRadius: style.cardCorner, style: .continuous)
-                .fill(Palette.cardBackground))
-        .overlay(
-            RoundedRectangle(cornerRadius: style.cardCorner, style: .continuous)
-                .strokeBorder(Palette.cardStroke, lineWidth: 1))
+        .background(CardGround(accent: accent, corner: style.cardCorner))
+    }
+}
+
+/// What a card or a tile stands on: the panel's own tint, a breath of the
+/// subsystem's hue let into the top of it, and an edge that catches a little
+/// more light above than below.
+public struct CardGround: View {
+    public init(accent: Color, corner: CGFloat, highlighted: Bool = false) {
+        self.accent = accent
+        self.corner = corner
+        self.highlighted = highlighted
+    }
+
+    public var accent: Color
+    public var corner: CGFloat
+    /// Under the pointer, for one that opens something.
+    public var highlighted: Bool
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        shape.fill(Palette.cardBackground)
+            .overlay(shape.fill(LinearGradient(
+                stops: [
+                    .init(color: accent.opacity(highlighted ? 0.13 : 0.07), location: 0),
+                    .init(color: accent.opacity(0), location: 0.55),
+                ],
+                startPoint: .top, endPoint: .bottom)))
+            .overlay(shape.strokeBorder(
+                highlighted
+                    ? AnyShapeStyle(accent.opacity(0.55))
+                    : AnyShapeStyle(LinearGradient(
+                        colors: [Color.primary.opacity(0.12), Color.primary.opacity(0.05)],
+                        startPoint: .top, endPoint: .bottom)),
+                lineWidth: 1))
+            .animation(.easeOut(duration: 0.16), value: highlighted)
     }
 }

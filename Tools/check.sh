@@ -10,6 +10,8 @@
 #   visual   the CALayer drawing path draws every rex pixel-identically to a
 #            direct render, flipped and unflipped
 #   motion  mid-move load changes, restarts, and the runner’s ground speed
+#   trace    the dashboard's gliding graphs, read back from the screen's own
+#            layers: every reading ends in its place, and none jumps there
 #   ink      the load colour ramp holds its resting green (or Monochrome's
 #            label colour) to the threshold and walks orange → red without a
 #            step or a grey; the green reads on either menu bar
@@ -41,7 +43,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PURE=(visual motion ink readout clock power lineage wire mcp update)
+PURE=(visual motion trace ink readout clock power lineage wire mcp update)
 LIVE=(ledger metrics engine)
 
 if [ $# -eq 0 ]; then
@@ -49,7 +51,7 @@ if [ $# -eq 0 ]; then
 elif [ "$1" = "--pure" ]; then
     CHECKS=("${PURE[@]}")
 elif [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    sed -n '2,39p' "$0"
+    sed -n '2,41p' "$0"
     exit 0
 else
     CHECKS=("$@")
@@ -68,8 +70,10 @@ sources_for() {
             echo RexBoing/StatusBar/Visualizer.swift RexBoing/StatusBar/VisualCanvas.swift ;;
         motion)
             echo RexBoing/StatusBar/Visualizer.swift ;;
+        trace)
+            echo RexBoing/UI/Trace.swift ;;
         ink)
-            echo RexBoing/UI/Theme.swift RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift \
+            echo RexBoing/UI/Theme.swift RexBoing/UI/Motion.swift RexBoing/UI/RollingText.swift RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift \
                  RexBoing/Metrics/Format.swift ;;
         readout)
             echo RexBoing/StatusBar/StatusBarRenderer.swift RexBoing/App/Preferences.swift \

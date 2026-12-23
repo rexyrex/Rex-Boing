@@ -66,6 +66,7 @@ public struct AppUsageList: View {
                         windowLabel: window.spoken,
                         accent: metric.accent,
                         fraction: app.value / scale)
+                        .transition(.opacity)
                 }
             }
         }

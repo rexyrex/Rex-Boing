@@ -53,6 +53,7 @@ struct DashboardView: View {
                         unit: preferences.temperatureUnit)
                 }
                 .fixedSize(horizontal: false, vertical: true)
+                .entrance(0)
 
                 HStack(alignment: .top, spacing: Metrics.sectionSpacing) {
                     MemoryCard(snapshot: snapshot, history: engine.history)
@@ -61,6 +62,7 @@ struct DashboardView: View {
                         unit: preferences.temperatureUnit)
                 }
                 .fixedSize(horizontal: false, vertical: true)
+                .entrance(1)
 
                 ProcessesCard(
                     usage: AppUsageQuery { [engine] window, completion in
@@ -68,9 +70,11 @@ struct DashboardView: View {
                     },
                     snapshot: snapshot,
                     rowCount: preferences.processRowCount)
+                    .entrance(2)
                 PowerCard(
                     snapshot: snapshot, history: engine.history,
                     unit: preferences.temperatureUnit)
+                    .entrance(3)
 
                 // Network and storage pair up the same way the headline rows
                 // do: neither needs a full row on its own, and side by side
@@ -80,9 +84,11 @@ struct DashboardView: View {
                     StorageCard(snapshot: snapshot, history: engine.history)
                 }
                 .fixedSize(horizontal: false, vertical: true)
+                .entrance(4)
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 11)
+            .overlayScrollers()
         }
         // Every graph in here opens the same window, on whichever instant was
         // clicked. Installed once at the top rather than handed to each card:
@@ -96,8 +102,11 @@ struct DashboardView: View {
 
     private var placeholder: some View {
         VStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
+            RexMascot(
+                visualizer: preferences.visualizer, load: 0.5,
+                animated: preferences.animation.isAnimated, color: Palette.cpu, scale: 1.5,
+                frameRate: preferences.animation.maximumFrameRate,
+                speedFactor: preferences.animation.paceFactor)
             Text("Taking the first sample…")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
@@ -111,19 +120,17 @@ struct DashboardView: View {
     /// in the menu bar standing beside it.
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
-            // The character on duty, at rest, drawn by the menu bar's own code
-            // at the menu bar's own size. Tinted in the brand blue — the app
-            // icon's plate — so it reads as a mark beside the name rather
-            // than as a second status item.
-            Image(nsImage: VisualizerIcon.image(for: preferences.visualizer))
-                .renderingMode(.template)
-                .resizable()
-                .interpolation(.high)
-                .frame(
-                    width: Visualizer.canvasSize.width,
-                    height: Visualizer.canvasSize.height)
-                .foregroundStyle(Palette.cpu)
-                .accessibilityHidden(true)
+            // The character on duty, running here as it runs in the menu bar
+            // and at the same pace. Tinted in the brand blue — the app icon's
+            // plate — so it reads as a mark beside the name rather than as a
+            // second status item.
+            RexMascot(
+                visualizer: preferences.visualizer,
+                load: snapshot.cpu.total,
+                animated: preferences.animation.isAnimated,
+                color: Palette.cpu,
+                frameRate: preferences.animation.maximumFrameRate,
+                speedFactor: preferences.animation.paceFactor)
 
             VStack(alignment: .leading, spacing: 1) {
                 wordmark

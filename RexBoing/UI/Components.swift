@@ -1,13 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// A mutable box for a value the render produces and a gesture consumes.
-/// Held in `@State` for its lifetime, not for its change notifications —
-/// writing to it deliberately does not invalidate anything.
-private final class SizeBox {
-    var value: CGSize = .zero
-}
-
 // MARK: - Graph inspection
 
 /// What a graph does when it is clicked.
@@ -79,15 +72,16 @@ extension EnvironmentValues {
 /// ceiling (for percentages) or the window's own peak (for open-ended series
 /// like throughput, where an absolute scale would flatten everything).
 ///
-/// The area under the trace is filled solid rather than faded away to nothing.
-/// A fill that reaches two percent opacity at the baseline is a line graph with
-/// extra steps: the eye has to follow a one-point stroke to read the shape, and
-/// at this size — a couple of hundred points wide, forty tall, on a card the
-/// user glances at — the shape is the whole point. Filling it makes the trace a
-/// silhouette that reads at arm's length.
+/// The area under the trace is filled, and filled well: a fill that fades away
+/// to nothing at the baseline is a line graph with extra steps, whose shape the
+/// eye has to follow along a one-point stroke. At this size — a couple of
+/// hundred points wide, forty tall, on a card the user glances at — the shape is
+/// the whole point, so the trace is a silhouette that reads at arm's length,
+/// with its line on top and a dot where it is now. It glides from one reading
+/// to the next; see `TraceView`.
 public struct Sparkline: View {
     public init(
-        values: [Double], accent: Color, ceiling: Double? = 1, lineWidth: CGFloat = 1.4,
+        values: [Double], accent: Color, ceiling: Double? = 1,
         scaleCaption: String? = nil, peakCaption: ((Double) -> String)? = nil,
         timestamps: [Date] = [],
         format: @escaping (Double) -> String = { Format.percent($0, decimals: 1) },
@@ -96,7 +90,6 @@ public struct Sparkline: View {
         self.values = values
         self.accent = accent
         self.ceiling = ceiling
-        self.lineWidth = lineWidth
         self.scaleCaption = scaleCaption
         self.peakCaption = peakCaption
         self.timestamps = timestamps
@@ -108,7 +101,6 @@ public struct Sparkline: View {
     public var accent: Color
     /// Fixed upper bound; `nil` autoscales to the visible peak.
     public var ceiling: Double? = 1
-    public var lineWidth: CGFloat = 1.4
     /// Printed in the top-left corner. An autoscaled graph is unreadable
     /// without it — the same shape means 2 KB/s or 2 GB/s.
     public var scaleCaption: String?
@@ -139,14 +131,8 @@ public struct Sparkline: View {
 
     /// Pointer position in the graph's own coordinates, `nil` when away.
     @State private var pointer: CGPoint?
-    /// The size the trace was last drawn at.
-    ///
-    /// A reference box written from inside the render, rather than `@State` or
-    /// a `GeometryReader`. Only the click handler needs it, and it needs it
-    /// after the fact — routing the size back through the view graph would
-    /// invalidate the body on every sample to deliver a number that changes
-    /// when the panel is resized, which is never.
-    @State private var drawnSize = SizeBox()
+    /// The graph's size, for working out which sample is under the pointer.
+    @State private var size = CGSize.zero
 
     private var isClickable: Bool {
         inspectorMetric != nil && inspectGraph.isAvailable && !timestamps.isEmpty
@@ -180,56 +166,37 @@ public struct Sparkline: View {
         return max(plot.values.max() ?? 1, 0.0001)
     }
 
+    private func geometry(of plot: Plot, in size: CGSize) -> TraceGeometry {
+        TraceGeometry(size: size, slots: plot.slots, look: .graph)
+    }
+
     public var body: some View {
         let plot = self.plot
         let caption = peakCaption.map { $0(plot.peak) } ?? scaleCaption
-        // `Canvas` rather than `GeometryReader` + shapes. The trace is pure
-        // drawing with no child views, and routing it through a layout
-        // container made every sample relayout the panel's whole view tree.
-        return Canvas(opaque: false, rendersAsynchronously: false) { context, size in
-            drawnSize.value = size
+        // Drawing with no child views: routed through a layout container,
+        // every sample would relayout the panel's whole view tree.
+        return TraceView(
+            values: values, slots: plot.slots, range: 0...upperBound(of: plot), accent: accent,
+            // Held still under the pointer, so the marker is on the trace.
+            still: pointer != nil,
             // A window's graphs are tall enough to be read against a scale,
-            // so they get one: quarter rules, drawn under the trace where the
-            // card shows through and scored into it where it does not.
-            if style.isWindow { drawRules(in: size, context: &context, over: false) }
-            let points = coordinates(of: plot, in: size, bound: upperBound(of: plot))
-            guard points.count > 1 else { return }
-
-            var line = Path()
-            line.move(to: points[0])
-            for point in points.dropFirst() { line.addLine(to: point) }
-
-            var fill = line
-            fill.addLine(to: CGPoint(x: points[points.count - 1].x, y: size.height))
-            fill.addLine(to: CGPoint(x: points[0].x, y: size.height))
-            fill.closeSubpath()
-
-            // Barely a gradient — the peaks give back a little of the card
-            // behind them so a tall trace does not read as a solid block, and
-            // everything from mid-height down is the accent at full strength.
-            context.fill(fill, with: .linearGradient(
-                Gradient(colors: [accent.opacity(0.82), accent]),
-                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-            // Miter, not round: rounding the joins of a filled silhouette
-            // sands the peaks off, and the peaks are the interesting part.
-            context.stroke(line, with: .color(accent), style: StrokeStyle(
-                lineWidth: lineWidth, lineCap: .butt, lineJoin: .miter))
-
-            // A rule along the baseline, drawn the full width rather than only
-            // under the samples. It gives the graph a floor to stand on while
-            // the buffer is still filling from the left, and keeps a series
-            // sitting at zero — an idle GPU, a quiet network — visible as a
-            // flat line instead of an empty rectangle.
-            context.fill(
-                Path(CGRect(x: 0, y: size.height - 1.5, width: size.width, height: 1.5)),
-                with: .color(accent))
-
-            if style.isWindow { drawRules(in: size, context: &context, over: true) }
-
-            if let pointer, let index = nearestIndex(to: pointer.x, in: points) {
-                drawMarker(at: index, plot: plot, points: points, in: size, context: &context)
+            // so they get one: quarter rules, drawn under the trace.
+            rules: style.isWindow)
+        .overlay {
+            if let pointer {
+                Canvas(opaque: false, rendersAsynchronously: false) { context, size in
+                    let geometry = self.geometry(of: plot, in: size)
+                    guard let index = geometry.nearest(to: pointer.x, of: plot.values.count) else { return }
+                    let fraction = plot.values[index] / upperBound(of: plot)
+                    let point = CGPoint(
+                        x: geometry.x(index, of: plot.values.count),
+                        y: size.height - geometry.height(fraction))
+                    drawMarker(at: index, plot: plot, point: point, in: size, context: &context)
+                }
+                .allowsHitTesting(false)
             }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .overlay(alignment: .topLeading) {
             // The caption steps aside while the pointer is down: both it and
             // the readout want the top of the graph, and on a 190-point-wide
@@ -283,23 +250,6 @@ public struct Sparkline: View {
         .accessibilityAction { if let last = timestamps.last { inspect(at: last) } }
     }
 
-    /// Rules at a quarter, a half and three quarters of the scale. Under the
-    /// trace they are a hairline of the label colour; over it they are the
-    /// card's own ground showing through, so the fill reads as scored rather
-    /// than struck out.
-    private func drawRules(in size: CGSize, context: inout GraphicsContext, over: Bool) {
-        var rules = Path()
-        for fraction in [0.25, 0.5, 0.75] {
-            let y = (size.height * CGFloat(fraction)).rounded() + 0.5
-            rules.move(to: CGPoint(x: 0, y: y))
-            rules.addLine(to: CGPoint(x: size.width, y: y))
-        }
-        context.stroke(
-            rules,
-            with: .color(over ? Palette.graphMarker.opacity(0.16) : Color.primary.opacity(0.07)),
-            style: StrokeStyle(lineWidth: 1, dash: over ? [] : [2, 3]))
-    }
-
     /// Resolves the click to the sample under it — the one the crosshair sits
     /// on, by the same arithmetic, so the window opens on the instant the user
     /// was actually pointing at rather than one rounded differently from the
@@ -308,11 +258,9 @@ public struct Sparkline: View {
     /// opened or scrolled under a still pointer — has no hover position, and
     /// was dropped.
     private func selectSample(atX x: CGFloat) {
-        let size = drawnSize.value
         guard size.width > 0 else { return }
         let plot = self.plot
-        let points = coordinates(of: plot, in: size, bound: upperBound(of: plot))
-        guard let index = nearestIndex(to: x, in: points),
+        guard let index = geometry(of: plot, in: size).nearest(to: x, of: plot.values.count),
               index < plot.timestamps.count
         else { return }
         inspect(at: plot.timestamps[index])
@@ -331,21 +279,19 @@ public struct Sparkline: View {
 
     /// Crosshair, dot and label for the sample nearest the pointer.
     private func drawMarker(
-        at index: Int, plot: Plot, points: [CGPoint], in size: CGSize,
+        at index: Int, plot: Plot, point: CGPoint, in size: CGSize,
         context: inout GraphicsContext
     ) {
-        let point = points[index]
-
         var guide = Path()
         guide.move(to: CGPoint(x: point.x, y: 0))
         guide.addLine(to: CGPoint(x: point.x, y: size.height))
         context.stroke(
-            guide, with: .color(Palette.graphMarker.opacity(0.55)),
+            guide, with: .color(Color.primary.opacity(0.35)),
             style: StrokeStyle(lineWidth: 1))
 
-        // A hole punched out of the fill with the accent in the middle of it.
-        // An accent-coloured dot alone would be invisible: it sits on top of a
-        // solid block of the same colour.
+        // A hole punched out of the trace with the accent in the middle of it.
+        // An accent-coloured dot alone would be lost: it sits on a line and a
+        // fill of the same colour.
         let dot = CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9)
         context.fill(Path(ellipseIn: dot), with: .color(Palette.graphMarker))
         context.fill(Path(ellipseIn: dot.insetBy(dx: 2.5, dy: 2.5)), with: .color(accent))
@@ -394,35 +340,6 @@ public struct Sparkline: View {
         let time = form == .full ? Format.clock(date) : Format.clockShort(date)
         return "\(time) · \(reading)"
     }
-
-    /// Index of the plotted sample closest to a horizontal position. Points are
-    /// evenly spaced, so this is arithmetic rather than a search — the callback
-    /// runs on every pointer move.
-    private func nearestIndex(to x: CGFloat, in points: [CGPoint]) -> Int? {
-        guard points.count > 1 else { return nil }
-        let step = points[1].x - points[0].x
-        guard step > 0 else { return nil }
-        let offset = (x - points[0].x) / step
-        return min(points.count - 1, max(0, Int(offset.rounded())))
-    }
-
-    private func coordinates(of plot: Plot, in size: CGSize, bound: Double) -> [CGPoint] {
-        let values = plot.values
-        guard values.count > 1 else { return [] }
-        // Always plot against the full span so a partially filled buffer
-        // grows in from the left rather than stretching.
-        let slots = max(values.count, plot.slots)
-        let step = size.width / CGFloat(slots - 1)
-        let leadingOffset = CGFloat(slots - values.count) * step
-
-        return values.enumerated().map { index, value in
-            let clamped = min(max(value, 0), bound)
-            return CGPoint(
-                x: leadingOffset + CGFloat(index) * step,
-                y: size.height - CGFloat(clamped / bound) * size.height)
-        }
-    }
-
 }
 
 // MARK: - Header buttons
@@ -453,6 +370,9 @@ private struct IconButtonBody: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color.primary.opacity(
                         configuration.isPressed ? 0.15 : isHovering ? 0.08 : 0)))
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.easeOut(duration: 0.14), value: isHovering)
+            .animation(Motion.responsive, value: configuration.isPressed)
             .contentShape(Rectangle())
             .opacity(isEnabled ? 1 : 0.4)
             .onHover { isHovering = $0 }
@@ -480,10 +400,12 @@ public struct ExpandButton: View {
     public var title: String
     public var spokenTitle: String?
     @Binding public var expanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
 
     public var body: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            withAnimation(reduceMotion ? nil : Motion.responsive) { expanded.toggle() }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "chevron.right")
@@ -493,10 +415,12 @@ public struct ExpandButton: View {
                     .dashFont(10, weight: .medium)
                 Spacer()
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(isHovering ? .primary : .secondary)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: isHovering)
         .accessibilityLabel("\(expanded ? "Hide" : "Show") \(spokenTitle ?? title)")
     }
 }
@@ -532,31 +456,7 @@ public struct SegmentedBar: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Canvas(opaque: false, rendersAsynchronously: false) { context, size in
-                context.clip(to: Path(roundedRect: CGRect(origin: .zero, size: size),
-                                      cornerRadius: size.height / 2))
-                context.fill(
-                    Path(CGRect(origin: .zero, size: size)),
-                    with: .color(Palette.trackBackground))
-
-                // The gaps come out of the bar's own width, so segments that
-                // add up to the total fill it exactly. Taken on top of it, they
-                // pushed the last segment past the end, where a Mac with its
-                // memory full of cache lost the tail of "Cached" to the clip.
-                let segments = visible
-                let usable = max(0, size.width - CGFloat(max(0, segments.count - 1)))
-                var x: CGFloat = 0
-                for segment in segments {
-                    let width = self.width(for: segment, in: usable)
-                    context.fill(
-                        Path(CGRect(x: x, y: 0, width: width, height: size.height)),
-                        with: .color(segment.color))
-                    // A one-point gap keeps adjacent segments distinguishable
-                    // where their colours are close.
-                    x += width + 1
-                    if x >= size.width { break }
-                }
-            }
+            SegmentsBar(segments: visible.map { (fraction(of: $0), $0.color) })
             .frame(height: 8)
 
             if showLegend {
@@ -584,10 +484,8 @@ public struct SegmentedBar: View {
         }
     }
 
-    private func width(for segment: BarSegment, in available: CGFloat) -> CGFloat {
-        guard total > 0 else { return 0 }
-        let fraction = Double(segment.bytes) / Double(total)
-        return max(2, available * CGFloat(min(1, fraction)))
+    private func fraction(of segment: BarSegment) -> Double {
+        total > 0 ? min(1, Double(segment.bytes) / Double(total)) : 0
     }
 }
 
@@ -604,6 +502,8 @@ public struct CoreGrid: View {
     public var loads: [Double]
     public var kinds: [CoreKind]
 
+    @Environment(\.dashboardStyle) private var style
+
     public var body: some View {
         HStack(alignment: .bottom, spacing: 3) {
             ForEach(Array(loads.enumerated()), id: \.offset) { index, load in
@@ -612,14 +512,11 @@ public struct CoreGrid: View {
                 let clamped = min(1, max(0, load))
 
                 VStack(spacing: 2) {
-                    ZStack(alignment: .bottom) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Palette.trackBackground)
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(accent.opacity(0.35 + 0.65 * clamped))
-                            .frame(height: max(2, 26 * CGFloat(clamped)))
-                    }
-                    .frame(height: 26)
+                    LevelBar(
+                        // A core at rest still shows where it is.
+                        fraction: max(0.02, clamped), accent: accent.opacity(0.35 + 0.65 * clamped),
+                        axis: .vertical, corner: 2)
+                        .frame(height: style.graph(26))
 
                     Text(kind == .unknown ? "\(index)" : kind.rawValue)
                         .dashFont(7, weight: .semibold)
@@ -708,22 +605,7 @@ public struct MiniBar: View {
         // Drawn rather than laid out. There is one of these on every process
         // row, every fan and three more besides, and a GeometryReader each
         // pulled the whole panel into a layout pass on every sample.
-        Canvas(opaque: false, rendersAsynchronously: false) { context, size in
-            let track = Path(roundedRect: CGRect(origin: .zero, size: size),
-                             cornerRadius: size.height / 2)
-            context.fill(track, with: .color(Palette.trackBackground))
-
-            // The two-point floor keeps a small value visible; zero is not a
-            // small value. "Swap: not in use" and an idle process row used to
-            // draw the same sliver as something genuinely in use.
-            let clamped = CGFloat(min(1, max(0, fraction)))
-            guard clamped > 0 else { return }
-            let width = max(2, size.width * clamped)
-            let bar = Path(
-                roundedRect: CGRect(x: 0, y: 0, width: width, height: size.height),
-                cornerRadius: size.height / 2)
-            context.fill(bar, with: .color(accent))
-        }
+        LevelBar(fraction: fraction, accent: accent)
         .frame(height: height)
     }
 }

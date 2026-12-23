@@ -354,13 +354,7 @@ public struct VitalTile: View {
                 Spacer(minLength: 0)
             }
 
-            Text(vital.value)
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(vital.tint ?? Color.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .contentTransition(.numericText())
+            RollingText(vital.value, size: 22, color: vital.tint ?? Color.primary)
                 .padding(.top, 8)
 
             Text(vital.detail.isEmpty ? " " : vital.detail)
@@ -388,15 +382,9 @@ public struct VitalTile: View {
                     .frame(height: Self.traceHeight)
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
-                .fill(Palette.cardBackground))
         .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
-                .strokeBorder(
-                    isHovering && isClickable ? vital.accent.opacity(0.55) : Palette.cardStroke,
-                    lineWidth: 1))
+        .background(CardGround(
+            accent: vital.accent, corner: Self.corner, highlighted: isHovering && isClickable))
         .contentShape(Rectangle())
         .onHover { inside in
             isHovering = inside
@@ -437,37 +425,10 @@ private struct MiniTrace: View {
     var slots: Int
 
     var body: some View {
-        Canvas(opaque: false, rendersAsynchronously: false) { context, size in
-            guard values.count > 1 else { return }
-            let low = range?.lowerBound ?? 0
-            let high = max(range?.upperBound ?? (values.max() ?? 1), low + 0.0001)
-            let slots = max(values.count, self.slots)
-            let step = size.width / CGFloat(slots - 1)
-            let leading = CGFloat(slots - values.count) * step
-            // The top two points are the stroke's own room, so a trace pinned
-            // at its ceiling is still a line and not a clipped edge.
-            let usable = size.height - 2
-
-            var line = Path()
-            for (index, value) in values.enumerated() {
-                let fraction = (min(max(value, low), high) - low) / (high - low)
-                let point = CGPoint(
-                    x: leading + CGFloat(index) * step,
-                    y: size.height - CGFloat(fraction) * usable)
-                if index == 0 { line.move(to: point) } else { line.addLine(to: point) }
-            }
-
-            var fill = line
-            fill.addLine(to: CGPoint(x: size.width, y: size.height))
-            fill.addLine(to: CGPoint(x: leading, y: size.height))
-            fill.closeSubpath()
-
-            context.fill(fill, with: .linearGradient(
-                Gradient(colors: [accent.opacity(0.34), accent.opacity(0.10)]),
-                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-            context.stroke(line, with: .color(accent.opacity(0.95)), style: StrokeStyle(
-                lineWidth: 1.3, lineCap: .round, lineJoin: .round))
-        }
+        let shown = values.suffix(slots)
+        let low = range?.lowerBound ?? 0
+        let high = max(range?.upperBound ?? (shown.max() ?? 1), low + 0.0001)
+        TraceView(values: values, slots: slots, range: low...high, accent: accent, look: .tile)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -485,16 +446,6 @@ private struct LevelTrack: View {
 }
 
 // MARK: - Mascot
-
-/// A mutable box for the mascot's clock, held in `@State` for its lifetime and
-/// written from inside the render — advancing it must not invalidate anything.
-private final class MascotClock {
-    var motion = Visualizer.Motion()
-    var last: Date?
-    var time: Double = 0
-    var load: Double = 0
-    var primed = false
-}
 
 /// The character on duty, running in a window at the pace it runs in the menu
 /// bar: the same drawing code, the same load-to-pace line, eased the same way.
@@ -533,48 +484,157 @@ public struct RexMascot: View {
         self.speedFactor = speedFactor
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var clock = MascotClock()
-
-    private var moves: Bool { animated && !reduceMotion }
-
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / frameRate, paused: !moves)) { timeline in
-            Canvas { context, size in
-                let frame = moves ? advance(to: timeline.date) : (Visualizer.restingTime, load)
-                let ink = NSColor(color)
-                context.withCGContext { cg in
-                    cg.translateBy(x: 0, y: size.height)
-                    cg.scaleBy(x: 1, y: -1)
-                    visualizer.draw(
-                        in: cg, rect: CGRect(origin: .zero, size: size),
-                        time: frame.0, load: frame.1, color: ink, motion: moves ? clock.motion : nil)
-                }
-            }
+        MascotView(mascot: self)
+            .frame(
+                width: Visualizer.canvasSize.width * scale,
+                height: Visualizer.canvasSize.height * scale)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Drawn as the menu bar's is: into one layer, by one display link. A SwiftUI
+/// timeline over a canvas ran the window's whole update cycle for each frame.
+private struct MascotView: NSViewRepresentable {
+    var mascot: RexMascot
+
+    func makeNSView(context: Context) -> MascotNSView { MascotNSView() }
+
+    func updateNSView(_ view: MascotNSView, context: Context) {
+        view.show(mascot, still: context.environment.accessibilityReduceMotion)
+    }
+
+    static func dismantleNSView(_ view: MascotNSView, coordinator: ()) { view.stop() }
+}
+
+private final class MascotNSView: NSView {
+    /// The display link holds on to its target; this keeps it from holding on
+    /// to the view.
+    private final class Proxy: NSObject {
+        weak var view: MascotNSView?
+        @MainActor @objc func step(_ link: CADisplayLink) { view?.step(link) }
+    }
+
+    private let canvas = VisualCanvas()
+    private let drawing = CALayer()
+    private var link: CADisplayLink?
+    private var mascot: RexMascot?
+    private var still = false
+    private var time: Double = 0
+    private var load: Double?
+    private var last: CFTimeInterval = 0
+    private var frameRate: Double = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        drawing.delegate = canvas
+        layer?.addSublayer(drawing)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ mascot: RexMascot, still: Bool) {
+        self.mascot = mascot
+        self.still = still
+        canvas.visual = mascot.visualizer
+        canvas.color = NSColor(mascot.color)
+        if load == nil { load = mascot.load }
+        retune()
+        if !moves { pose() }
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func layout() {
+        super.layout()
+        guard drawing.frame != bounds else { return }
+        drawing.frame = bounds
+        drawing.contentsScale = window?.backingScaleFactor ?? 2
+        drawing.setNeedsDisplay()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        drawing.contentsScale = window?.backingScaleFactor ?? 2
+        drawing.setNeedsDisplay()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stop()
+        guard let window else { return }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(occlusionChanged),
+            name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        let proxy = Proxy()
+        proxy.view = self
+        let link = displayLink(target: proxy, selector: #selector(Proxy.step(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        frameRate = 0
+        retune()
+        if !moves { pose() }
+    }
+
+    @objc private func occlusionChanged() { retune() }
+
+    private var moves: Bool {
+        guard let mascot, let window else { return false }
+        return mascot.animated && !still && window.occlusionState.contains(.visible)
+    }
+
+    /// The pose the menu bar's character holds when it is not running.
+    private func pose() {
+        canvas.time = Visualizer.restingTime
+        canvas.load = mascot?.load ?? 0
+        drawing.setNeedsDisplay()
+    }
+
+    /// Frames enough for the pace, up to the setting's ceiling: a character at
+    /// a stroll needs a third of what one at full tilt does.
+    private func retune() {
+        guard let link, let mascot else { return }
+        guard moves else {
+            link.isPaused = true
+            return
         }
-        .frame(
-            width: Visualizer.canvasSize.width * scale,
-            height: Visualizer.canvasSize.height * scale)
-        .accessibilityHidden(true)
+        if link.isPaused {
+            link.isPaused = false
+            last = 0
+        }
+        let pace = mascot.visualizer.rate(forLoad: load ?? 0, speedFactor: mascot.speedFactor)
+        let wanted = min(mascot.frameRate, max(6, mascot.frameRate / 3, pace * 18))
+        guard frameRate == 0 || abs(wanted - frameRate) / frameRate > 0.2 else { return }
+        frameRate = wanted
+        let rate = Float(wanted)
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: max(1, rate / 2), maximum: rate, preferred: rate)
     }
 
     /// Eases the load towards the latest sample and advances the clock by the
     /// pace that load asks for, clamped to what this view's frame rate can
     /// show — the same pair of steps `StatusItemController.step` takes.
-    private func advance(to date: Date) -> (Double, Double) {
-        if !clock.primed {
-            clock.primed = true
-            clock.load = load
-        }
-        let delta = clock.last.map { min(0.25, max(0, date.timeIntervalSince($0))) } ?? 0
-        clock.last = date
-        clock.load += (load - clock.load) * (1 - exp(-delta / 0.6))
-        let pace = min(
-            visualizer.rate(forLoad: clock.load, speedFactor: speedFactor),
-            frameRate / Visualizer.minimumFramesPerCycle)
-        clock.time += pace * delta
-        clock.motion.advance(visualizer, time: clock.time, load: clock.load)
-        return (clock.time, clock.load)
+    private func step(_ link: CADisplayLink) {
+        guard let mascot, moves else { return retune() }
+        let delta = last == 0 ? 0 : min(0.25, max(0, link.timestamp - last))
+        last = link.timestamp
+        let load = (load ?? 0) + (mascot.load - (load ?? 0)) * (1 - exp(-delta / 0.6))
+        self.load = load
+        time += min(
+            mascot.visualizer.rate(forLoad: load, speedFactor: mascot.speedFactor),
+            frameRate / Visualizer.minimumFramesPerCycle) * delta
+        canvas.time = time
+        canvas.load = load
+        drawing.setNeedsDisplay()
+        retune()
     }
 }
 

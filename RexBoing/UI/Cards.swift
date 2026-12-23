@@ -56,7 +56,7 @@ public struct CPUCard: View {
                     title: expanded ? "Less" : "More detail", spokenTitle: "detail",
                     expanded: $expanded)
 
-                if expanded { detail }
+                if expanded { detail.transition(.disclosure) }
             }
         }
     }
@@ -187,7 +187,7 @@ public struct GPUCard: View {
                         title: expanded ? "Less" : "More detail", spokenTitle: "detail",
                         expanded: $expanded)
 
-                    if expanded { detail }
+                    if expanded { detail.transition(.disclosure) }
                 }
             } else {
                 Text("No accelerator reported utilisation statistics.")
@@ -241,6 +241,15 @@ public struct MemoryCard: View {
 
     private var memory: MemoryMetrics { snapshot.memory }
 
+    private var segments: [BarSegment] {
+        [
+            BarSegment(label: "App", bytes: memory.app, color: Palette.memory),
+            BarSegment(label: "Wired", bytes: memory.wired, color: Palette.memory.opacity(0.62)),
+            BarSegment(label: "Compressed", bytes: memory.compressed, color: Palette.swap),
+            BarSegment(label: "Cached", bytes: memory.cached, color: Palette.cpu.opacity(0.45)),
+        ]
+    }
+
     public var body: some View {
         Card(
             accent: Palette.memory, title: "Memory", symbol: "memorychip",
@@ -276,6 +285,14 @@ public struct MemoryCard: View {
                         ? Severity.load(memory.swap.fraction).swiftUIColor : nil)
             }
 
+            // What the memory in use is made of, at a glance; the detail
+            // below names the parts.
+            if !style.isWindow, !expanded {
+                SegmentedBar(segments: segments, total: memory.total, showLegend: false)
+                    .help("App, wired, compressed and cached memory")
+                    .transition(.opacity)
+            }
+
             Divider().opacity(0.4)
 
             if style.isWindow {
@@ -285,25 +302,14 @@ public struct MemoryCard: View {
                     title: expanded ? "Less" : "More detail", spokenTitle: "detail",
                     expanded: $expanded)
 
-                if expanded { detail }
+                if expanded { detail.transition(.disclosure) }
             }
         }
     }
 
     private var detail: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SegmentedBar(
-                segments: [
-                    BarSegment(label: "App", bytes: memory.app, color: Palette.memory),
-                    BarSegment(
-                        label: "Wired", bytes: memory.wired,
-                        color: Palette.memory.opacity(0.62)),
-                    BarSegment(label: "Compressed", bytes: memory.compressed, color: Palette.swap),
-                    BarSegment(
-                        label: "Cached", bytes: memory.cached,
-                        color: Palette.cpu.opacity(0.45)),
-                ],
-                total: memory.total)
+            SegmentedBar(segments: segments, total: memory.total)
 
             Divider().opacity(0.4)
 
@@ -408,7 +414,9 @@ public struct ThermalCard: View {
                     }
                     temperatureTile("GPU", thermal.gpuCelsius)
                     temperatureTile("Peak", thermal.peakCelsius)
-                    temperatureTile("Battery", thermal.batteryCelsius)
+                    if thermal.batteryCelsius != nil {
+                        temperatureTile("Battery", thermal.batteryCelsius)
+                    }
                 }
 
                 let temperatures = history.cpuTemp.values
@@ -448,7 +456,7 @@ public struct ThermalCard: View {
                 ExpandButton(
                     title: "\(thermal.sensors.count) sensors", expanded: $expanded)
 
-                if expanded { sensorList }
+                if expanded { sensorList.transition(.disclosure) }
             }
         }
     }

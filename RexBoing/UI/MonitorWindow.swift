@@ -127,12 +127,14 @@ struct MonitorView: View {
                     VitalsStrip(
                         snapshot: snapshot, history: history, unit: unit,
                         span: preferences.monitorSpan)
+                        .entrance(0)
 
                     columns(MonitorColumns.count(for: proxy.size.width))
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
                 .padding(.bottom, 16)
+                .overlayScrollers()
             }
         }
     }
@@ -150,20 +152,21 @@ struct MonitorView: View {
         switch count {
         case 3:
             HStack(alignment: .top, spacing: spacing) {
-                column { processor; memory }
-                column { graphics; thermals; power }
-                column { processes; network; storage }
+                column { processor; memory }.entrance(1)
+                column { graphics; thermals; power }.entrance(2)
+                column { processes; network; storage }.entrance(3)
             }
         case 2:
             HStack(alignment: .top, spacing: spacing) {
-                column { processor; memory; thermals; power }
-                column { graphics; processes; network; storage }
+                column { processor; memory; thermals; power }.entrance(1)
+                column { graphics; processes; network; storage }.entrance(2)
             }
         default:
             column {
                 processor; graphics; memory; thermals
                 processes; power; network; storage
             }
+            .entrance(1)
         }
     }
 
@@ -226,8 +229,11 @@ struct MonitorView: View {
 
     private var placeholder: some View {
         VStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
+            RexMascot(
+                visualizer: preferences.visualizer, load: 0.5,
+                animated: preferences.animation.isAnimated, color: Palette.cpu, scale: 1.5,
+                frameRate: preferences.animation.maximumFrameRate,
+                speedFactor: preferences.animation.paceFactor)
             Text("Taking the first sample…")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
@@ -315,9 +321,9 @@ struct MonitorView: View {
     private var footer: some View {
         HStack(spacing: 14) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(Palette.calm)
-                    .frame(width: 7, height: 7)
+                PulseDot(
+                    color: Palette.calm, size: 7,
+                    rhythm: .beat(snapshot.timestamp.timeIntervalSinceReferenceDate))
                 Text("Live · every \(cadence)")
             }
             .help("Sampled at the refresh rate set in Settings")
