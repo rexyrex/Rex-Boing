@@ -16,7 +16,6 @@ struct WireCheck {
             if !condition { failures += 1 }
         }
         let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
 
         // A Mac snapshot, round-tripped through a full sample.
         var mac = Snapshot()

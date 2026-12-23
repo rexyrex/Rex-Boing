@@ -368,8 +368,16 @@ public enum WireMessage: Sendable {
         }
     }
 
+    private static let samplePrefix = Data(#"{"type":"sample""#.utf8)
+
     /// Decodes one protocol line. Returns nil for a line that is not JSON.
     public static func decode(_ line: Data, decoder: JSONDecoder = JSONDecoder()) -> WireMessage? {
+        // Nearly every line is a sample, whose type every agent writes first:
+        // a full one runs to tens of kilobytes, and asking what it is before
+        // reading it means parsing all of it twice.
+        if line.starts(with: samplePrefix), let sample = try? decoder.decode(WireSample.self, from: line) {
+            return .sample(sample)
+        }
         guard let envelope = try? decoder.decode(Envelope.self, from: line) else { return nil }
         switch envelope.type {
         case "hello":
