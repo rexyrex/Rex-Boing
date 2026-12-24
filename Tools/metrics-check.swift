@@ -28,6 +28,25 @@ import Foundation
 //   /tmp/metrics-check
 @main
 enum MetricsCheck {
+    /// Bytes in and out of an interface since boot, as `netstat -ib` prints them.
+    static func netstatBytes(_ name: String) -> (rx: UInt64, tx: UInt64)? {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
+        process.arguments = ["-ibn", "-I", name]
+        process.standardOutput = pipe
+        guard (try? process.run()) != nil else { return nil }
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        // The link row ends: Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll. Its
+        // address column can be empty, so count from the end.
+        guard let row = output.split(separator: "\n").first(where: { $0.contains("<Link#") }) else { return nil }
+        let fields = row.split(separator: " ")
+        guard fields.count >= 8, let rx = UInt64(fields[fields.count - 5]),
+              let tx = UInt64(fields[fields.count - 2]) else { return nil }
+        return (rx, tx)
+    }
+
     static func main() {
         let cpu = CPUSampler()
         let memory = MemorySampler()
@@ -198,6 +217,27 @@ enum MetricsCheck {
                 && networkReading.txBytesPerSecond.isFinite
                 && networkReading.txBytesPerSecond >= 0,
               "network rates are finite and non-negative")
+        // netstat is Apple's own, so macOS always gives it the whole counters.
+        // A source that is cut to 32 bits for other programs reads low here as
+        // soon as the interface has moved 4 GiB.
+        // The primary interface can be a VPN's tunnel, so the first Ethernet or
+        // Wi-Fi port is held to it as well.
+        for name in Set([networkReading.primaryInterface ?? "en0", "en0"]) where if_nametoindex(name) != 0 {
+            let index = Int32(if_nametoindex(name))
+            let before = NetworkSampler.counters(of: name, index: index)
+            let shown = netstatBytes(name)
+            let after = NetworkSampler.counters(of: name, index: index)
+            if let before, let shown, let after {
+                check(before.ifi_ibytes <= shown.rx + 1024 && shown.rx <= after.ifi_ibytes
+                        && before.ifi_obytes <= shown.tx + 1024 && shown.tx <= after.ifi_obytes,
+                      "\(name)'s byte counters are the whole ones netstat shows"
+                        + " (\(after.ifi_ibytes) in, \(after.ifi_obytes) out)")
+            } else {
+                check(false, "\(name)'s byte counters can be read, here and by netstat")
+            }
+            check(NetworkSampler.counters(of: "nosuch0", index: index) == nil,
+                  "an index that now belongs to another interface reads as nothing")
+        }
         check(diskReading.readBytesPerSecond.isFinite
                 && diskReading.readBytesPerSecond >= 0
                 && diskReading.writeBytesPerSecond.isFinite

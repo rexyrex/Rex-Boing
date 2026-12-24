@@ -4,18 +4,18 @@ import IOKit
 import SystemConfiguration
 
 /// Network throughput from the per-interface 64-bit byte counters in the
-/// routing table's `NET_RT_IFLIST2` records.
+/// interface MIB (`IFMIB_IFDATA`).
 ///
-/// `getifaddrs` was the previous source, and its `if_data` counters are 32-bit:
-/// they wrap about every 34 seconds at gigabit speeds. A wrapped 32-bit delta
-/// is exact for a single wrap, but only one — a 10GbE machine at the 5-second
-/// refresh moves ~5.9 GB per interval and would silently lose 4.29 GB of it per
-/// wrap. `RTM_IFINFO2` describes the same interfaces with `if_data64` counters,
-/// which do not wrap in any machine's lifetime, and it is also what
-/// `getifaddrs` walks internally — minus the per-address allocations for
-/// families this sampler never reads. Deltas are still taken per interface and
-/// accumulated into a running total that is monotonic for as long as the app
-/// is up.
+/// The routing table's `NET_RT_IFLIST2` records have 64-bit fields too, but
+/// macOS only fills them in for Apple's own programs. Everyone else gets the
+/// low 32 bits, rounded down to 1 KiB, so the counter falls back to zero every
+/// 4 GiB: about every 34 seconds at gigabit speeds and every 3.4 at 10GbE.
+/// `netstat` and `/usr/bin/python3` are Apple's, so they show the full numbers
+/// and hide this in a comparison. The interface MIB gives every program the
+/// whole counter, which does not wrap in any machine's lifetime. The routing
+/// records still say which interfaces exist. Deltas are taken per interface
+/// and accumulated into a running total that is monotonic for as long as the
+/// app is up.
 final class NetworkSampler {
     private struct InterfaceCounters {
         var rx: UInt64
@@ -54,8 +54,10 @@ final class NetworkSampler {
 
         let sampledAt = Date()
         let sampledUptime = ProcessInfo.processInfo.systemUptime
-        let succeeded = withInterfaceList { name, data in
-            guard Self.isCounted(name) else { return }
+        let succeeded = withInterfaceList { name, index in
+            // No counters means the interface went away since it was listed.
+            guard Self.isCounted(name), let data = Self.counters(of: name, index: index)
+            else { return }
 
             let changeToken = Int64(data.ifi_lastchange.tv_sec) &* 1_000_000
                 &+ Int64(data.ifi_lastchange.tv_usec)
@@ -111,13 +113,36 @@ final class NetworkSampler {
         return metrics
     }
 
-    /// Enumerates every interface's name and 64-bit counters from one routing
-    /// sysctl. The buffer is a packed run of `if_msghdr2` records, each padded
-    /// to its own `ifm_msglen` and followed by the `sockaddr_dl` that carries
-    /// the interface name; nothing in it is guaranteed aligned, hence the
-    /// unaligned loads.
+    /// One interface's full 64-bit counters, from the interface MIB.
+    ///
+    /// `net/if_mib.h` is not part of the Darwin module, so its names are spelled
+    /// out here: `ifmibdata` is the interface's name, nine `unsigned int`s and
+    /// then the `if_data64`. The name is compared because an index can be
+    /// handed to another interface between listing it and asking.
+    static func counters(of name: String, index: Int32) -> if_data64? {
+        let netlinkGeneric: Int32 = 0, ifmibIfData: Int32 = 2, ifdataGeneral: Int32 = 1
+        let nameSize = Int(IFNAMSIZ)
+        let dataOffset = nameSize + 9 * MemoryLayout<UInt32>.size
+        let needed = dataOffset + MemoryLayout<if_data64>.size
+
+        var mib: [Int32] = [CTL_NET, PF_LINK, netlinkGeneric, ifmibIfData, index, ifdataGeneral]
+        return withUnsafeTemporaryAllocation(byteCount: needed, alignment: 8) { buffer in
+            var size = needed
+            guard sysctl(&mib, 6, buffer.baseAddress, &size, nil, 0) == 0, size >= needed,
+                  String(decoding: buffer[..<nameSize].prefix { $0 != 0 }, as: UTF8.self) == name
+            else { return nil }
+            return buffer.loadUnaligned(fromByteOffset: dataOffset, as: if_data64.self)
+        }
+    }
+
+    /// Enumerates every interface's name and index from one routing sysctl.
+    /// The buffer is a packed run of `if_msghdr2` records, each padded to its
+    /// own `ifm_msglen` and followed by the `sockaddr_dl` that carries the
+    /// interface name; nothing in it is guaranteed aligned, hence the
+    /// unaligned loads. The byte counts in these records are not used: outside
+    /// Apple's own programs they are cut to 32 bits.
     @discardableResult
-    private func withInterfaceList(_ body: (String, if_data64) -> Void) -> Bool {
+    private func withInterfaceList(_ body: (String, Int32) -> Void) -> Bool {
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
         var fetched: (buffer: [UInt8], size: Int)?
 
@@ -166,7 +191,7 @@ final class NetworkSampler {
                             let name = String(decoding: raw[
                                 (sdl + nameOffset)..<(sdl + nameOffset + nameLength)],
                                 as: UTF8.self)
-                            body(name, message.ifm_data)
+                            body(name, Int32(message.ifm_index))
                         }
                     }
                 }
