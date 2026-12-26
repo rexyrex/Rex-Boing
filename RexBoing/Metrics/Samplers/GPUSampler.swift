@@ -1,9 +1,13 @@
 import Foundation
 import IOKit
 
-/// GPU utilisation and memory from the accelerator's `PerformanceStatistics`
-/// dictionary in the IORegistry — the same source Activity Monitor's GPU
-/// history window reads, and it needs no elevated privileges.
+/// GPU utilisation and memory, without elevated privileges.
+///
+/// Memory, and the renderer and tiler figures, come from the accelerator's
+/// `PerformanceStatistics` dictionary in the IORegistry. The utilisation is
+/// the GPU time the accelerator's clients ran up over the window, measured by
+/// `GPUBusyMeter`; the dictionary's own `Device Utilization %` is closer to a
+/// recent peak, and stands in only where there is nothing to measure.
 final class GPUSampler {
     private struct Identity {
         var name: String
@@ -16,7 +20,25 @@ final class GPUSampler {
     /// integrated one (or vice versa).
     private var identities: [UInt64: Identity] = [:]
 
-    func sample() -> GPUMetrics {
+    private var busyMeter = GPUBusyMeter()
+
+    /// Whether the clients' times add up to the GPU's. Apple silicon has one
+    /// accelerator, which works through them in turn; an Intel Mac can have
+    /// two, and which one a client's time was spent on is not told apart here.
+    static var measuresClients: Bool { HostInfo.current.isAppleSilicon }
+
+    /// `clients` is a walk made just now, or `nil` if it failed; `rebase` says
+    /// the window since the last one spans a sleep or a clock step.
+    func sample(clients: GPUClientWalk? = nil, rebase: Bool = false) -> GPUMetrics {
+        var metrics = driverMetrics()
+        guard Self.measuresClients else { return metrics }
+        let measured = busyMeter.measure(
+            clients, at: ProcessInfo.processInfo.systemUptime, rebase: rebase)
+        if metrics.available, let measured { metrics.utilization = measured }
+        return metrics
+    }
+
+    private func driverMetrics() -> GPUMetrics {
         let metrics = GPUMetrics()
 
         var iterator: io_iterator_t = 0

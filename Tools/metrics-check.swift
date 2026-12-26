@@ -15,6 +15,7 @@ import Foundation
 //     RexBoing/Metrics/Samplers/CPUSampler.swift \
 //     RexBoing/Metrics/Samplers/MemorySampler.swift \
 //     RexBoing/Metrics/Samplers/GPUSampler.swift \
+//     RexBoing/Metrics/Samplers/GPUBusyMeter.swift \
 //     RexBoing/Metrics/Samplers/SMCService.swift \
 //     RexBoing/Metrics/Samplers/HIDSensors.swift \
 //     RexBoing/Metrics/Samplers/ThermalSampler.swift \
@@ -51,6 +52,7 @@ enum MetricsCheck {
         let cpu = CPUSampler()
         let memory = MemorySampler()
         let gpu = GPUSampler()
+        let gpuClients = GPUProcessAttribution()
         let thermal = ThermalSampler()
         let power = IOReportSampler()
         let systemPower = SystemPowerSampler()
@@ -66,6 +68,8 @@ enum MetricsCheck {
         _ = network.sample(interval: 0.5)
         _ = disk.sample(interval: 0.5)
         _ = processes.sample(interval: 0.5)
+        let firstWalk = gpuClients.walk()
+        _ = gpu.sample(clients: firstWalk)
         Thread.sleep(forTimeInterval: 0.55)
 
         var timings: [(String, Double)] = []
@@ -78,7 +82,8 @@ enum MetricsCheck {
 
         let cpuReading = measured("CPU") { cpu.sample() }
         let memoryReading = measured("memory") { memory.sample(interval: 0.55) }
-        let gpuReading = measured("GPU") { gpu.sample() }
+        let walk = measured("GPU walk") { gpuClients.walk() }
+        let gpuReading = measured("GPU") { gpu.sample(clients: walk) }
         let thermalReading = measured("thermal") { thermal.sample(detailed: true) }
         let powerReading = measured("power") {
             power?.sample(interval: 0.55) ?? IOReportSampler.Reading()
@@ -156,6 +161,16 @@ enum MetricsCheck {
 
         check(!gpuReading.available || (0...1).contains(gpuReading.utilization),
               "GPU is unavailable or has a valid utilisation")
+        if let firstWalk, let walk, !walk.clients.isEmpty {
+            check(walk.clients.allSatisfy { id, client in
+                client.pid > 0 && client.nanoseconds >= firstWalk.clients[id]?.nanoseconds ?? 0
+            }, "the GPU's clients are named and their times only grow")
+            let ran = walk.clients.reduce(0.0) { total, entry in
+                let before = firstWalk.clients[entry.key]?.nanoseconds ?? 0
+                return total + Double(entry.value.nanoseconds - min(before, entry.value.nanoseconds)) / 1e9
+            }
+            print(String(format: "      %d clients ran up %.3f s of GPU time", walk.clients.count, ran))
+        }
         check(thermalReading.sensors.allSatisfy {
             $0.celsius.isFinite && $0.celsius > -50 && $0.celsius < 150
         }, "temperature sensors are finite and plausible")

@@ -281,7 +281,7 @@ out of colour and keeps the label colour throughout.
 | Card | Contents |
 | --- | --- |
 | Processor | Total / user / system / idle, load average, per-core bars split by E- and P-cluster, per-cluster average clock with a history trace each — throttling made visible as the clock sags while the die temperature peaks — package power, die temperature, process and thread counts |
-| Graphics | Device / renderer / tiler utilisation, GPU clock, GPU power, core count, mapped and allocated memory, GPU temperature |
+| Graphics | Share of the time the GPU was working, renderer and tiler utilisation, GPU clock, GPU power, core count, mapped and allocated memory, GPU temperature |
 | Memory | App / wired / compressed / cached breakdown, kernel memory-pressure level, free, inactive, purgeable — **and swap**: used, free, page-in and page-out rates, encryption state |
 | Thermals | CPU, GPU, peak and battery temperatures, fan speeds against their rated range, OS thermal-pressure state, and every individual sensor (186 on an M1 Pro) grouped by subsystem |
 | Top processes | Ranked by **CPU, memory, GPU, energy or disk I/O**, with app icons — **Live** per process, right-click to reveal, copy or quit, or by app over the last **5 minutes to 24 hours**, helpers folded into the app they belong to. Each live row names beside the process **what it runs under**: the app, the booted simulator, or the master process that started it, and the master process between where there is one ("Terminal › make") |
@@ -398,7 +398,8 @@ Everything runs unprivileged. No helper tool, no `sudo`, no `powermetrics`.
 | --- | --- |
 | CPU, per core | `host_processor_info`, differenced between samples; task/thread totals from `processor_set_statistics` |
 | Memory, swap | `host_statistics64`, `vm.swapusage`, `kern.memorystatus_vm_pressure_level` |
-| GPU utilisation, VRAM | `IOAccelerator` → `PerformanceStatistics` in the IORegistry |
+| GPU utilisation | Every client's `AppUsage.accumulatedGPUTime`, differenced between samples; `PerformanceStatistics` on Intel |
+| GPU memory, renderer, tiler | `IOAccelerator` → `PerformanceStatistics` in the IORegistry |
 | Temperatures, fans | AppleSMC user client (`Tp**` CPU, `Tg**` GPU, `Te**` E-cluster, `Tm**` memory) |
 | Per-component power, CPU/GPU clocks | `IOReport` energy counters, the power-management processors' power histograms, and DVFS state residency |
 | Whole-machine power | AppleSMC system rails — `PSTR` total (the `PD0R` input rail on a desktop that leaves `PSTR` at 0), `PDTR` DC-in |
@@ -429,6 +430,39 @@ Note also that Apple silicon reuses Intel-era uppercase prefixes for unrelated
 sensors — `TCMz` on an M1 Pro is not a CPU die sensor, and treating it as one
 pulls the CPU average up by several degrees. Classification is therefore
 architecture-aware.
+
+### The GPU's utilisation counter is not a share of time
+
+`Device Utilization %` in the accelerator's `PerformanceStatistics` looks like
+the GPU's load over the last interval, and under a steady load it agrees with
+it. Under an uneven one it behaves like a recent peak. Measured on an M5 Ultra
+(macOS 27.3) with one reading every two seconds:
+
+| Load | Counter | GPU time used |
+| --- | --- | --- |
+| Desktop only | 21–22% | 20% |
+| A language model generating without pause | 100% | 100% |
+| The same model answering in short bursts | 87–100% | 43% |
+| A test load, 300 ms on and 500 ms off | 94–100% | 46% |
+
+It also depends on who else is reading it: with a second reader 5–300 ms ahead,
+half the readings were 0 on a GPU that was 20% busy.
+
+IOReport's `GPU Active Time` histogram is no way out, though its name and a
+quiet desktop suggest it. It records how long the GPU was *powered*, as the
+`GPUPH` residency does, and a GPU drawing frames stays powered between them:
+a desktop using 12% read 40–50% there, and one using about 20% read up to 92%.
+
+So the headline is the GPU time the accelerator's clients ran up, the figure
+the process list ranks by, summed over all of them. A client is credited when a
+piece of work *completes*, which makes a 2.2 s job sampled twice a second read
+0, 0, 0, 0, 379%. `GPUBusyMeter` carries what does not fit in one window into
+the next ones, never more than the credit of recent windows fell short by: long
+jobs then read as the steady load they are, one job late and at most one sample
+short near the start, with the right average.
+`Tools/gpu-check.swift` drives it with work whose true share is known. The
+renderer and tiler figures are still the driver's, so they can read higher than
+the headline.
 
 ### Energy channels are a tree, not a list
 

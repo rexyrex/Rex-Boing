@@ -172,10 +172,11 @@ struct ProcessInspectorView: View {
                 """
         case .gpu:
             return """
-                Overall GPU device utilisation.
+                How much of the time the GPU was working.
 
                 Rows below are each process's share of GPU wall time. They can \
-                overlap and will not sum exactly to the device figure.
+                overlap, and processes too quiet to be ranked are left out, so \
+                they will not sum exactly to the total.
                 """
         case .memory:
             return """

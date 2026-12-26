@@ -20,6 +20,9 @@
 #            usage ledger against a synthetic timeline
 #   power    the energy meter against synthetic publication timelines:
 #            every-read, batched, frozen, stale, reset and rebaselined counters
+#   gpu      the GPU busy meter against synthetic clients whose work is known:
+#            light load, bursts, full load, jobs longer than a sample, clients
+#            that come, go and are left out, failed walks and gaps
 #   ledger   the usage ledger's accounting, then one live pass through the
 #            real process sampler, then micro-benchmarks
 #   metrics  every sampler against this machine: availability, finiteness,
@@ -43,7 +46,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PURE=(visual motion trace ink readout clock power lineage wire mcp update)
+PURE=(visual motion trace ink readout clock power gpu lineage wire mcp update)
 LIVE=(ledger metrics engine)
 
 if [ $# -eq 0 ]; then
@@ -51,7 +54,7 @@ if [ $# -eq 0 ]; then
 elif [ "$1" = "--pure" ]; then
     CHECKS=("${PURE[@]}")
 elif [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    sed -n '2,41p' "$0"
+    sed -n '2,44p' "$0"
     exit 0
 else
     CHECKS=("$@")
@@ -86,9 +89,12 @@ sources_for() {
         power)
             echo RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift RexBoing/Metrics/Format.swift \
                  RexBoing/Metrics/Samplers/IOReportSampler.swift ;;
+        gpu)
+            echo RexBoing/Metrics/Samplers/GPUBusyMeter.swift ;;
         ledger)
             echo RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift RexBoing/Metrics/Format.swift \
                  RexBoing/Metrics/UsageLedger.swift RexBoing/Metrics/ProcessLineage.swift \
+                 RexBoing/Metrics/Samplers/GPUBusyMeter.swift \
                  RexBoing/Metrics/Samplers/ProcessSampler.swift ;;
         metrics)
             echo RexBoing/Metrics/Snapshot.swift RexBoing/Metrics/Wire.swift RexBoing/Metrics/Format.swift \

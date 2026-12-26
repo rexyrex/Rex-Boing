@@ -7,27 +7,32 @@ import Foundation
 ///
 /// Two cadences are in play. The cheap samplers (CPU, memory, GPU, network,
 /// disk) run on every tick because the menu bar animation is driven from them.
-/// The expensive ones — enumerating several hundred processes and walking the
-/// IORegistry for GPU attribution — only run at full rate while the dashboard
-/// is on screen, and drop to a slow trickle otherwise. Idle cost matters for
-/// something that lives in the menu bar all day.
+/// The expensive one — enumerating several hundred processes — only runs at
+/// full rate while the dashboard is on screen, and drops to a slow trickle
+/// otherwise. Idle cost matters for something that lives in the menu bar all
+/// day.
 /// Unchecked because the confinement is by construction rather than by the type
 /// system: every member is touched from the engine's serial sampler queue and
 /// from nowhere else, and the two flags the engine writes are set through that
 /// same queue.
 public final class SnapshotSampler: @unchecked Sendable {
-    public init() {}
+    public init() {
+        processes = ProcessSampler(gpuAttribution: gpuClients)
+    }
 
     private let cpu = CPUSampler()
     private let memory = MemorySampler()
     private let gpu = GPUSampler()
+    /// Walked on every tick for the GPU's own load, about a millisecond on an
+    /// M5 Ultra; a process sample taken in the same tick shares the walk.
+    private let gpuClients = GPUProcessAttribution()
     private let thermal = ThermalSampler()
     private let power = IOReportSampler()
     private let systemPower = SystemPowerSampler()
     private let network = NetworkSampler()
     private let disk = DiskSampler()
     private let battery = BatterySampler()
-    private let processes = ProcessSampler()
+    private let processes: ProcessSampler
     private let sleepAssertions = SleepAssertionSampler()
 
     func replaceRunningApplications(
@@ -193,7 +198,8 @@ public final class SnapshotSampler: @unchecked Sendable {
 
         next.cpu = cpu.sample()
         next.memory = memory.sample(interval: interval)
-        next.gpu = gpu.sample()
+        let gpuWalk = GPUSampler.measuresClients ? gpuClients.walk() : nil
+        next.gpu = gpu.sample(clients: gpuWalk, rebase: isResync)
         next.thermal = thermal.sample(detailed: detailedMetricsVisible)
         next.network = network.sample(interval: interval)
         next.disk = disk.sample(interval: interval, includeCapacity: detailedMetricsVisible)
@@ -239,7 +245,8 @@ public final class SnapshotSampler: @unchecked Sendable {
             // plausible — a short sleep on Apple silicon leaves both clocks
             // agreeing — so the per-process deltas are discarded explicitly
             // rather than trusted to the window test below.
-            sampleProcesses(now: now, uptime: uptime, discardDeltas: isResync)
+            sampleProcesses(
+                now: now, uptime: uptime, discardDeltas: isResync, gpuWalk: gpuWalk)
         }
 
         if isResync {
@@ -265,8 +272,9 @@ public final class SnapshotSampler: @unchecked Sendable {
     /// but they are still ratios over that old window. Publishing work done by
     /// a dark wake as the load immediately after the display wakes is just as
     /// misleading as publishing its disk traffic, so those baselines are
-    /// re-primed too. GPU utilisation is an instantaneous registry value and
-    /// remains valid.
+    /// re-primed too. GPU utilisation is left alone: its meter is rebased by
+    /// the same tick, which leaves the driver's instantaneous figure for this
+    /// one snapshot.
     private static func clearIntervalDerivedValues(in snapshot: inout Snapshot) {
         snapshot.cpu.total = 0
         snapshot.cpu.user = 0
@@ -319,7 +327,8 @@ public final class SnapshotSampler: @unchecked Sendable {
     }
 
     private func sampleProcesses(
-        now: Date, uptime: TimeInterval, discardDeltas: Bool = false
+        now: Date, uptime: TimeInterval, discardDeltas: Bool = false,
+        gpuWalk: GPUClientWalk? = nil
     ) {
         let wallElapsed = now.timeIntervalSince(lastProcessSample)
         let uptimeElapsed = lastProcessSampleUptime.map { uptime - $0 }
@@ -338,7 +347,7 @@ public final class SnapshotSampler: @unchecked Sendable {
             && abs(wallElapsed - elapsed) <= 1
         let sampled = processes.sample(
             interval: max(0.1, elapsed),
-            discardCounterDeltas: !plausibleWindow)
+            discardCounterDeltas: !plausibleWindow, gpuClients: gpuWalk)
         cachedProcesses = sampled.metrics
         if plausibleWindow && recordsUsageLedger {
             // Implausible windows never reach the ledger — their absence is

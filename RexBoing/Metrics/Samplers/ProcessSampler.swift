@@ -79,7 +79,11 @@ final class ProcessSampler {
     }
 
     private var baselines: [Int32: Baseline] = [:]
-    private let gpuAttribution = GPUProcessAttribution()
+    private let gpuAttribution: GPUProcessAttribution
+
+    init(gpuAttribution: GPUProcessAttribution = GPUProcessAttribution()) {
+        self.gpuAttribution = gpuAttribution
+    }
 
     /// Nanoseconds in one unit of `pti_total_user` / `pti_total_system`.
     ///
@@ -143,8 +147,11 @@ final class ProcessSampler {
         }
     }
 
+    /// `gpuClients` is a walk `gpuAttribution` has already made for this
+    /// sample; without one it makes its own.
     func sample(
-        interval: TimeInterval, discardCounterDeltas: Bool = false
+        interval: TimeInterval, discardCounterDeltas: Bool = false,
+        gpuClients: GPUClientWalk? = nil
     ) -> ProcessSampleResult {
         var result = ProcessSampleResult()
         guard interval > 0 else { return result }
@@ -155,7 +162,7 @@ final class ProcessSampler {
         var work: [String: AppWorkDelta] = [:]
         let collectWork = !discardCounterDeltas
 
-        let gpuTimes = gpuAttribution.accumulatedGPUTime()
+        let gpuTimes = (gpuClients ?? gpuAttribution.walk())?.nanosecondsByPID ?? [:]
         metrics.gpuAttributionAvailable = gpuAttribution.available
 
         var rows: [ProcessRow] = []
@@ -773,7 +780,8 @@ final class GPUProcessAttribution {
 
     func name(for pid: Int32) -> String? { names[pid] }
 
-    func accumulatedGPUTime() -> [Int32: UInt64] {
+    /// Every client's GPU time, or `nil` when no complete pass was to be had.
+    func walk() -> GPUClientWalk? {
         // The registry invalidates an iterator when it changes mid-walk, and
         // the accelerator subtree is exactly where that happens: a user client
         // appears or vanishes whenever any process starts or stops touching
@@ -785,11 +793,9 @@ final class GPUProcessAttribution {
         // screen and hours of phantom GPU-seconds in the ledger. Retry once;
         // a second torn pass reports "no walk", which is the nil-baseline
         // path the samplers already handle.
-        var totals = attemptWalk()
-        if totals == nil { totals = attemptWalk() }
-        let result = totals ?? [:]
+        let result = attemptWalk() ?? attemptWalk()
 
-        if !result.isEmpty {
+        if let result, !result.clients.isEmpty {
             available = true
             consecutiveEmptyWalks = 0
         } else {
@@ -804,8 +810,8 @@ final class GPUProcessAttribution {
     /// One full pass over every accelerator's clients, or `nil` when the
     /// registry invalidated an iterator midway and the table cannot be
     /// trusted to be complete.
-    private func attemptWalk() -> [Int32: UInt64]? {
-        var totals: [Int32: UInt64] = [:]
+    private func attemptWalk() -> GPUClientWalk? {
+        var totals = GPUClientWalk()
         names.removeAll(keepingCapacity: true)
 
         var iterator: io_iterator_t = 0
@@ -825,7 +831,7 @@ final class GPUProcessAttribution {
     /// Returns `false` when the child iterator was invalidated before the
     /// walk finished, so the caller can discard the partial table.
     private func walk(
-        _ root: io_registry_entry_t, into totals: inout [Int32: UInt64]
+        _ root: io_registry_entry_t, into totals: inout GPUClientWalk
     ) -> Bool {
         var children: io_iterator_t = 0
         guard IORegistryEntryCreateIterator(
@@ -857,9 +863,9 @@ final class GPUProcessAttribution {
                 total = overflow ? UInt64.max : sum
             }
             guard let total else { continue }
-            let previous = totals[pid, default: 0]
-            let (sum, overflow) = previous.addingReportingOverflow(total)
-            totals[pid] = overflow ? UInt64.max : sum
+            var id: UInt64 = 0
+            guard IORegistryEntryGetRegistryEntryID(entry, &id) == KERN_SUCCESS else { continue }
+            totals.clients[id] = GPUClientWalk.Client(pid: pid, nanoseconds: total)
             if names[pid] == nil, let name = Self.parseName(from: creator) {
                 names[pid] = name
             }
